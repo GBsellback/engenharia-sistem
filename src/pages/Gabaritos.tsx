@@ -1,0 +1,689 @@
+import React, { useState, useEffect } from 'react';
+
+interface HistoricoGabarito {
+  status: string;
+  data: string;
+}
+
+interface GabaritoItem {
+  id: string;
+  referencia: string;
+  nome: string;
+  conjunto: string;
+  refConjunto: string; 
+  data: string;        
+  status: string;      
+  revisao?: string; 
+  motivo?: string;
+  historico?: HistoricoGabarito[];
+  
+  tamanho?: string;
+  qtd?: number;
+  custoTransformacao?: number; 
+  horasExecucao?: number;      
+  custoExecucao?: number;      
+  valorTotal?: number;         
+  tipoCadastro?: string; 
+}
+
+export const Gabaritos = () => {
+  const [gabaritos, setGabaritos] = useState<GabaritoItem[]>([]);
+  const [carregando, setCarregando] = useState(true);
+  
+  const [abaAtiva, setAbaAtiva] = useState<'base' | 'alteracoes'>('base');
+  const [termoBusca, setTermoBusca] = useState('');
+
+  const [modalAcao, setModalAcao] = useState<'painel' | 'editar' | 'alteracao' | 'status' | 'detalhes' | 'novo' | null>(null);
+  const [itemSelecionado, setItemSelecionado] = useState<GabaritoItem | null>(null);
+  const [formData, setFormData] = useState<any>({});
+
+  const carregarGabaritos = () => {
+    fetch('http://localhost:3000/api/dashboard')
+      .then((res) => res.json())
+      .then((data) => {
+        const dadosReais = (data.gabaritos || []).map((gab: any) => {
+          const h = Number(gab.horas) || 0;
+          const transf = Number(gab.mp_custo_transformacao) || 0;
+          const custoExecucaoCalc = Number(gab.media_projeto_execucao) || (60 * 1.4 * h);
+          const valorTotalCalc = Number(gab.valor_total) || (transf + custoExecucaoCalc);
+
+          return {
+            id: gab.id,
+            referencia: gab.referencia || '',
+            nome: gab.nome || '',
+            conjunto: gab.conjunto || '',
+            refConjunto: gab.ref_conjunto || '', 
+            data: gab.data_criacao || '',        
+            status: gab.status_atual || 'Projeto',
+            tamanho: gab.tamanho || 'M',
+            qtd: Number(gab.qtd) || 1,
+            custoTransformacao: transf,
+            horasExecucao: h,
+            custoExecucao: custoExecucaoCalc,
+            valorTotal: valorTotalCalc,
+            historico: gab.historico || []
+          };
+        });
+        
+        setGabaritos(dadosReais);
+        setCarregando(false);
+      })
+      .catch((err) => {
+        console.error("Erro ao carregar gabaritos:", err);
+        setCarregando(false);
+      });
+  };
+
+  useEffect(() => {
+    carregarGabaritos();
+  }, []);
+
+  const gabaritosFiltrados = gabaritos.filter((gab) => {
+    const buscaMatch = 
+      gab.referencia.toLowerCase().includes(termoBusca.toLowerCase()) ||
+      gab.nome.toLowerCase().includes(termoBusca.toLowerCase()) ||
+      gab.conjunto.toLowerCase().includes(termoBusca.toLowerCase());
+
+    if (!buscaMatch) return false;
+
+    if (abaAtiva === 'base') {
+      return !gab.revisao || gab.revisao === 'Rev 00';
+    } else {
+      return gab.revisao && gab.revisao !== 'Rev 00';
+    }
+  });
+
+  const getStatusColorHex = (status: string | undefined) => {
+    switch(status) {
+      case 'Liberado': return '#10b981';
+      case 'Concluído': return '#10b981'; 
+      case 'Tryout': return '#f59e0b';
+      case 'Fabricação': return '#3b82f6';
+      case 'Projeto': return '#0ea5e9';
+      default: return '#6c757d';
+    }
+  };
+
+  const abrirModalAcao = (acao: 'painel' | 'editar' | 'alteracao' | 'status' | 'detalhes' | 'novo', item?: GabaritoItem | null, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setItemSelecionado(item || null);
+    setModalAcao(acao);
+    
+    if (acao === 'novo') {
+      setFormData({ 
+        tipoCadastro: 'novo', 
+        nome: '', referencia: '', conjunto: '', refConjunto: '', 
+        tamanho: 'M', qtd: 1, horasExecucao: '', custoTransformacao: '' 
+      });
+    } else if (acao === 'editar' && item) {
+      setFormData({ 
+        nome: item.nome, referencia: item.referencia, conjunto: item.conjunto, refConjunto: item.refConjunto,
+        tamanho: item.tamanho, qtd: item.qtd, horasExecucao: item.horasExecucao, custoTransformacao: item.custoTransformacao
+      });
+    } else if (acao === 'alteracao') {
+      setFormData({ motivo: '' });
+    } else if (acao === 'status' && item) {
+      setFormData({ status: item.status, data: new Date().toISOString().split('T')[0] });
+    }
+  };
+
+  const parseDecimalSeguro = (valor: string | number) => {
+    if (!valor) return 0;
+    if (typeof valor === 'number') return valor;
+    return Number(valor.replace(/\./g, '').replace(',', '.')) || 0;
+  };
+
+  const handleSalvarAcao = async () => {
+    if (modalAcao === 'detalhes' || modalAcao === 'painel') {
+      setModalAcao(null);
+      return;
+    }
+    
+    try {
+      let url = 'http://localhost:3000/api/gabaritos';
+      let method = 'POST';
+      
+      const horasNumber = parseDecimalSeguro(formData.horasExecucao);
+      const transformacaoNumber = parseDecimalSeguro(formData.custoTransformacao);
+      const execucaoCalculada = 60 * 1.4 * horasNumber;
+      const totalCalculado = transformacaoNumber + execucaoCalculada;
+      
+      // PAYLOAD EXATO PARA O SEU BANCO DE DADOS
+      let body: any = { 
+        nome: formData.nome || '',
+        referencia: formData.referencia || '',
+        conjunto: formData.conjunto || '',
+        ref_conjunto: formData.refConjunto || '',
+        tamanho: formData.tamanho || 'M',
+        qtd: Number(formData.qtd) || 1,
+        horas: horasNumber,
+        mp_custo_transformacao: transformacaoNumber,
+        media_projeto_execucao: execucaoCalculada,
+        valor_total: totalCalculado
+      };
+
+      if (modalAcao === 'novo') {
+        body.status_atual = formData.tipoCadastro === 'existente' ? 'Liberado' : 'Projeto';
+        body.data_criacao = new Date().toISOString().split('T')[0];
+      } else if (modalAcao !== 'novo' && itemSelecionado) {
+        url += `/${itemSelecionado.id}`;
+        method = 'PUT';
+        
+        if (modalAcao === 'status') {
+          url += '/status';
+          // Se o backend de edição de status exigir chaves específicas, ajuste aqui.
+          // Por padrão, mantemos os dados base atualizados.
+          body.status_atual = formData.status;
+          body.data_criacao = formData.data; 
+        } else if (modalAcao === 'alteracao') {
+          url += '/alteracao'; 
+          body.motivo = formData.motivo;
+        }
+      }
+
+      const response = await fetch(url, {
+        method: method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      
+      if (!response.ok) {
+        throw new Error(`Erro ${response.status}: ${await response.text()}`);
+      }
+
+      carregarGabaritos();
+      if (modalAcao === 'novo' || modalAcao === 'status' || modalAcao === 'alteracao' || modalAcao === 'editar') {
+         setModalAcao(null);
+      }
+      
+    } catch (error) {
+      console.error("Erro ao salvar no banco:", error);
+      alert(`Erro de comunicação com o Banco de Dados.\nVerifique se o backend está mapeando as colunas corretamente.\n\nDetalhe: ${error}`);
+    }
+  };
+
+  const calculoEmTempoReal = () => {
+    const h = parseDecimalSeguro(formData.horasExecucao);
+    const transf = parseDecimalSeguro(formData.custoTransformacao);
+    const custoExec = 60 * 1.4 * h;
+    const total = transf + custoExec;
+    return { custoExec, total };
+  };
+
+  const formValoresMatematicos = calculoEmTempoReal();
+
+  if (carregando) {
+    return <div className="p-5 text-center fw-bold text-muted">Carregando inventário...</div>;
+  }
+
+  return (
+    <>
+      <style>{`
+        .hover-row:hover { background-color: #f8fafc !important; }
+        .card-gabarito { transition: transform 0.2s ease, box-shadow 0.2s ease; }
+        .card-gabarito:hover { transform: translateY(-2px); box-shadow: 0 4px 12px rgba(0,0,0,0.05) !important; }
+        
+        .btn-action-circle {
+          width: 32px; height: 32px;
+          border-radius: 50%;
+          display: flex; align-items: center; justify-content: center;
+          background-color: #f8fafc; border: 1px solid #e2e8f0;
+          color: #64748b; transition: all 0.2s;
+        }
+        .card-gabarito:hover .btn-action-circle { background-color: #e2e8f0; color: #334155; }
+        
+        .btn-gestao {
+          background-color: #fff;
+          border: 1px solid #e2e8f0;
+          color: #475569;
+          transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+        .btn-gestao:hover { transform: translateY(-2px); box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); }
+        .btn-gestao-edit:hover { border-color: #3b82f6; color: #3b82f6; background-color: #eff6ff; }
+        .btn-gestao-warn:hover { border-color: #f59e0b; color: #f59e0b; background-color: #fffbeb; }
+        .btn-gestao-success:hover { border-color: #10b981; color: #10b981; background-color: #ecfdf5; }
+        .btn-gestao-info:hover { border-color: #06b6d4; color: #06b6d4; background-color: #ecfeff; }
+
+        @keyframes slideDownControl {
+          from { opacity: 0; transform: translateY(-10px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+      `}</style>
+
+      <div className="container-fluid p-4 d-flex flex-column" style={{ height: '100vh', overflowY: 'auto', backgroundColor: '#f8fafc' }}>
+        
+        <div className="d-flex justify-content-between align-items-center mb-4 flex-shrink-0">
+          <div>
+            <h4 className="fw-bold text-dark mb-1"><i className="bi bi-tools me-2 text-primary"></i>Inventário de Gabaritos</h4>
+            <p className="text-muted mb-0 small">Gerenciamento e controle de dispositivos de produção</p>
+          </div>
+          
+          <div className="d-flex gap-3">
+            <button className="btn btn-light border bg-white fw-bold shadow-sm text-secondary d-flex align-items-center px-4 transition-all hover-row" style={{ borderRadius: '10px' }}>
+              <i className="bi bi-printer me-2"></i> Emitir Relatório
+            </button>
+            <button 
+              className="btn btn-primary fw-bold shadow-sm d-flex align-items-center px-4 transition-all" 
+              style={{ borderRadius: '10px' }}
+              onClick={() => abrirModalAcao('novo')}
+            >
+              <i className="bi bi-plus-lg me-2"></i> Novo Gabarito
+            </button>
+          </div>
+        </div>
+
+        <div className="bg-white p-3 rounded-4 shadow-sm border mb-4 flex-shrink-0">
+          <div className="position-relative mb-3">
+            <i className="bi bi-search position-absolute text-muted" style={{ top: '50%', left: '16px', transform: 'translateY(-50%)' }}></i>
+            <input 
+              type="text" 
+              className="form-control form-control-lg border-light bg-light shadow-none" 
+              placeholder="Pesquisar por referência, nome do dispositivo ou conjunto..." 
+              style={{ paddingLeft: '45px', fontSize: '0.95rem' }}
+              value={termoBusca}
+              onChange={(e) => setTermoBusca(e.target.value)}
+            />
+          </div>
+
+          <div className="d-flex align-items-center border-top pt-3 mt-1">
+            <div className="d-flex bg-light rounded-pill border p-1 position-relative" style={{ width: '400px' }}>
+              <div 
+                className="position-absolute bg-primary rounded-pill shadow-sm" 
+                style={{ 
+                  top: '4px', bottom: '4px', width: 'calc(50% - 4px)',
+                  left: abaAtiva === 'base' ? '4px' : '50%',
+                  transition: 'left 0.3s cubic-bezier(0.25, 1, 0.5, 1)', zIndex: 1
+                }}
+              ></div>
+              <button className={`btn btn-sm rounded-pill border-0 position-relative w-50 ${abaAtiva === 'base' ? 'text-white fw-bold' : 'text-muted fw-medium'}`} style={{ zIndex: 2, transition: 'color 0.3s' }} onClick={() => setAbaAtiva('base')}>Projetos Base (Novos)</button>
+              <button className={`btn btn-sm rounded-pill border-0 position-relative w-50 ${abaAtiva === 'alteracoes' ? 'text-white fw-bold' : 'text-muted fw-medium'}`} style={{ zIndex: 2, transition: 'color 0.3s' }} onClick={() => setAbaAtiva('alteracoes')}>Alterações / Melhorias</button>
+            </div>
+            
+            <div className="ms-auto text-muted small fw-bold">
+              {gabaritosFiltrados.length} registro(s) encontrado(s)
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-grow-1" style={{ paddingRight: '4px' }}>
+          <div className="d-flex text-muted fw-bold text-uppercase px-4 mb-2 small" style={{ letterSpacing: '0.5px' }}>
+            <div style={{ width: '20%' }}>Referência</div>
+            <div style={{ width: '35%' }}>Dispositivo</div>
+            <div style={{ width: '20%' }}>Aplicação</div>
+            <div style={{ width: '15%', textAlign: 'center' }}>Status Atual</div>
+            <div style={{ width: '10%', textAlign: 'center' }}>Ações</div>
+          </div>
+
+          <div className="d-flex flex-column gap-2 pb-5">
+            {gabaritosFiltrados.length === 0 ? (
+              <div className="text-center py-5">
+                <i className="bi bi-inbox text-muted" style={{ fontSize: '3rem', opacity: 0.5 }}></i>
+                <h6 className="fw-bold text-muted mt-3">Nenhum registro encontrado nesta categoria.</h6>
+              </div>
+            ) : (
+              gabaritosFiltrados.map((item) => {
+                const hexColor = getStatusColorHex(item.status);
+
+                return (
+                  <div 
+                    key={item.id} 
+                    className="bg-white p-3 shadow-sm rounded-4 border card-gabarito hover-row" 
+                    style={{ borderLeft: `6px solid ${hexColor}`, cursor: 'pointer' }} 
+                    onClick={(e) => abrirModalAcao('painel', item, e)}
+                  >
+                    <div className="d-flex align-items-center">
+                      <div style={{ width: '20%' }} className="fw-bold text-dark fs-6">{item.referencia}</div>
+                      <div style={{ width: '35%' }} className="pe-3">
+                        <div className="text-secondary fw-medium">{item.nome}</div>
+                      </div>
+                      <div style={{ width: '20%' }} className="d-flex flex-column justify-content-center pe-2">
+                        <span className="text-dark fw-medium" style={{ fontSize: '0.9rem' }}>{item.conjunto}</span>
+                        <span className="text-muted" style={{ fontSize: '0.75rem' }}>Ref: {item.refConjunto}</span>
+                      </div>
+                      <div style={{ width: '15%', textAlign: 'center' }}>
+                        <span className="badge rounded-pill px-3 py-2 shadow-sm" style={{ backgroundColor: hexColor, color: '#fff' }}>{item.status}</span>
+                      </div>
+                      <div style={{ width: '10%' }} className="d-flex justify-content-center">
+                        <div className="btn-action-circle">
+                          <i className="bi bi-three-dots"></i>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* MODAIS GLOBAIS DE INTERAÇÃO */}
+        {modalAcao && (
+          <div 
+            style={{
+              position: 'fixed', top: 0, left: 0, width: '100vw', height: '100vh',
+              backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1050,
+              display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(4px)'
+            }}
+            onClick={() => setModalAcao(null)}
+          >
+            <div 
+              className="card border-0 shadow-lg" 
+              style={{ 
+                width: '95%', 
+                maxWidth: (modalAcao === 'detalhes' || modalAcao === 'novo' || modalAcao === 'editar' || modalAcao === 'painel') ? '1000px' : '500px', 
+                borderRadius: '16px', overflow: 'hidden', animation: 'slideDownControl 0.2s ease-out',
+                maxHeight: '95vh', overflowY: 'auto'
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              
+              <div className="card-header bg-white pt-4 pb-3 px-4 px-md-5 border-bottom d-flex justify-content-between align-items-center flex-shrink-0">
+                <div>
+                  <h5 className="fw-bold text-dark mb-0 d-flex align-items-center">
+                    {modalAcao === 'novo' && <><i className="bi bi-node-plus-fill me-2 text-primary"></i> Cadastrar Novo Gabarito</>}
+                    {modalAcao === 'editar' && <><i className="bi bi-pencil-square me-2 text-primary"></i> Editar Cadastro</>}
+                    {modalAcao === 'alteracao' && <><i className="bi bi-exclamation-triangle me-2 text-warning"></i> Solicitar Alteração</>}
+                    {modalAcao === 'status' && <><i className="bi bi-check2-circle me-2 text-success"></i> Atualizar Status</>}
+                    {modalAcao === 'detalhes' && <><i className="bi bi-bar-chart-steps me-2 text-info"></i> Detalhamento e Relatório de Custos</>}
+                    {modalAcao === 'painel' && <><i className="bi bi-gear-wide-connected me-2 text-primary"></i> Gestão do Gabarito</>}
+                  </h5>
+                  {modalAcao !== 'novo' && <div className="text-muted small mt-1">{itemSelecionado?.referencia} - {itemSelecionado?.nome}</div>}
+                  {modalAcao === 'novo' && <div className="text-muted small mt-1">Preencha os dados base e as especificações de manufatura.</div>}
+                </div>
+                <button className="btn-close" onClick={() => setModalAcao(null)} style={{ cursor: 'pointer' }}></button>
+              </div>
+
+              <div className="card-body p-4 p-md-5 bg-light">
+                
+                {modalAcao === 'painel' && itemSelecionado && (
+                   <div className="row g-4 align-items-stretch">
+                     
+                     <div className="col-lg-4">
+                       <h6 className="fw-bold text-secondary small mb-3 text-uppercase" style={{ letterSpacing: '0.5px' }}><i className="bi bi-info-circle-fill me-2 text-primary"></i>Detalhes do Cadastro</h6>
+                       <div className="bg-white p-3 p-md-4 rounded-4 shadow-sm border h-100 d-flex flex-column">
+                         <div className="d-flex justify-content-between mb-3 pb-2 border-bottom">
+                           <span className="text-muted small fw-bold">Data de Registro:</span>
+                           <span className="text-dark small fw-bold">{itemSelecionado.data}</span>
+                         </div>
+                         <div className="d-flex justify-content-between mb-3 pb-2 border-bottom">
+                           <span className="text-muted small fw-bold">ID do Sistema:</span>
+                           <span className="text-dark small fw-bold">{String(itemSelecionado.id).padStart(4, '0')}</span>
+                         </div>
+                         <div className="d-flex justify-content-between mb-3 pb-2 border-bottom">
+                           <span className="text-muted small fw-bold">Status Atual:</span>
+                           <span className="badge rounded-pill px-2 py-1" style={{ backgroundColor: getStatusColorHex(itemSelecionado.status), color: '#fff' }}>{itemSelecionado.status}</span>
+                         </div>
+                         <div className="flex-grow-1 d-flex flex-column justify-content-center mt-2">
+                           {itemSelecionado.motivo ? (
+                             <div>
+                               <span className="text-muted small fw-bold d-block mb-1">Motivo / Alteração:</span>
+                               <span className="text-dark small d-block bg-light p-2 rounded border border-warning" style={{ borderLeft: '3px solid #f59e0b !important' }}>{itemSelecionado.motivo}</span>
+                             </div>
+                           ) : (
+                             <div className="text-muted small fst-italic text-center opacity-50">Nenhum registro de alteração.</div>
+                           )}
+                         </div>
+                       </div>
+                     </div>
+
+                     <div className="col-lg-4">
+                       <h6 className="fw-bold text-secondary small mb-3 text-uppercase" style={{ letterSpacing: '0.5px' }}><i className="bi bi-lightning-charge-fill me-2 text-warning"></i>Ações de Gestão</h6>
+                       <div className="bg-white p-3 p-md-4 rounded-4 shadow-sm border h-100 d-flex flex-column justify-content-center gap-3">
+                         <button className="btn btn-sm fw-bold w-100 text-start py-2 px-3 btn-gestao btn-gestao-edit rounded-3" onClick={(e) => abrirModalAcao('editar', itemSelecionado, e)}>
+                           <i className="bi bi-pencil-square me-2 fs-6"></i> Editar Cadastro
+                         </button>
+                         <button className="btn btn-sm fw-bold w-100 text-start py-2 px-3 btn-gestao btn-gestao-warn rounded-3" onClick={(e) => abrirModalAcao('alteracao', itemSelecionado, e)}>
+                           <i className="bi bi-exclamation-triangle me-2 fs-6"></i> Solicitar Alteração
+                         </button>
+                         <button className="btn btn-sm fw-bold w-100 text-start py-2 px-3 btn-gestao btn-gestao-success rounded-3" onClick={(e) => abrirModalAcao('status', itemSelecionado, e)}>
+                           <i className="bi bi-check2-circle me-2 fs-6"></i> Atualizar Status
+                         </button>
+                         <button className="btn btn-sm fw-bold w-100 text-start py-2 px-3 btn-gestao btn-gestao-info rounded-3 mt-1" onClick={(e) => abrirModalAcao('detalhes', itemSelecionado, e)}>
+                           <i className="bi bi-file-earmark-bar-graph me-2 fs-6"></i> Detalhamento de Custos
+                         </button>
+                       </div>
+                     </div>
+
+                     <div className="col-lg-4">
+                       <h6 className="fw-bold text-secondary small mb-3 text-uppercase" style={{ letterSpacing: '0.5px' }}><i className="bi bi-clock-fill me-2 text-info"></i>Histórico Recente</h6>
+                       <div className="bg-white p-3 p-md-4 rounded-4 shadow-sm border h-100 d-flex flex-column justify-content-center overflow-hidden">
+                         <div className="border-start border-2 border-light ms-2 ps-3 py-1 position-relative">
+                           {itemSelecionado.historico && itemSelecionado.historico.length > 0 ? (
+                             itemSelecionado.historico.slice(-4).reverse().map((h, idx) => (
+                               <div key={idx} className="mb-3 position-relative">
+                                 <div className="position-absolute rounded-circle" style={{ width: '12px', height: '12px', left: '-22px', top: '2px', border: '3px solid white', backgroundColor: getStatusColorHex(h.status), boxShadow: '0 0 0 1px #e2e8f0' }}></div>
+                                 <div className="fw-bold text-dark" style={{ fontSize: '0.8rem' }}>{h.status}</div>
+                                 <div className="text-muted" style={{ fontSize: '0.7rem' }}>{h.data}</div>
+                               </div>
+                             ))
+                           ) : (
+                             <div className="text-muted small">Sem histórico registrado.</div>
+                           )}
+                         </div>
+                       </div>
+                     </div>
+
+                   </div>
+                )}
+
+                {(modalAcao === 'editar' || modalAcao === 'novo') && (
+                  <>
+                    {modalAcao === 'novo' && (
+                      <div className="d-flex justify-content-center mb-4 pb-3 border-bottom border-light">
+                        <div className="d-flex bg-white rounded-pill border p-1 position-relative shadow-sm" style={{ width: '380px' }}>
+                           <div 
+                             className="position-absolute bg-primary rounded-pill shadow-sm" 
+                             style={{ 
+                               top: '4px', bottom: '4px', width: 'calc(50% - 4px)',
+                               left: formData.tipoCadastro === 'novo' ? '4px' : '50%',
+                               transition: 'left 0.3s cubic-bezier(0.25, 1, 0.5, 1)', zIndex: 1
+                             }}
+                           ></div>
+                           <button 
+                             className={`btn btn-sm rounded-pill w-50 position-relative fw-bold transition-all border-0 ${formData.tipoCadastro === 'novo' ? 'text-white' : 'text-muted'}`}
+                             style={{ zIndex: 2 }}
+                             onClick={(e) => { e.preventDefault(); setFormData({...formData, tipoCadastro: 'novo'}); }}
+                           >
+                             <i className="bi bi-asterisk me-2"></i>Projeto Novo
+                           </button>
+                           <button 
+                             className={`btn btn-sm rounded-pill w-50 position-relative fw-bold transition-all border-0 ${formData.tipoCadastro === 'existente' ? 'text-white' : 'text-muted'}`}
+                             style={{ zIndex: 2 }}
+                             onClick={(e) => { e.preventDefault(); setFormData({...formData, tipoCadastro: 'existente'}); }}
+                           >
+                             <i className="bi bi-box-arrow-in-down me-2"></i>Existente
+                           </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="row g-4 align-items-stretch">
+                      <div className="col-md-6">
+                        <h6 className="fw-bold text-secondary mb-3 small text-uppercase"><i className="bi bi-info-square me-2 text-primary"></i>Dados Base</h6>
+                        <div className="bg-white p-3 p-md-4 rounded-4 border shadow-sm h-100 d-flex flex-column gap-3">
+                          <div>
+                            <label className="text-muted small fw-bold mb-1">Nome do Dispositivo</label>
+                            <input type="text" className="form-control shadow-none" placeholder="Ex: Gabarito de Furação" value={formData.nome || ''} onChange={e => setFormData({...formData, nome: e.target.value})} />
+                          </div>
+                          <div>
+                            <label className="text-muted small fw-bold mb-1">Referência</label>
+                            <input type="text" className="form-control shadow-none" placeholder="Ex: GAB-001" value={formData.referencia || ''} onChange={e => setFormData({...formData, referencia: e.target.value})} />
+                          </div>
+                          <div>
+                            <label className="text-muted small fw-bold mb-1">Conjunto de Aplicação</label>
+                            <input type="text" className="form-control shadow-none" placeholder="Ex: Suporte Motor" value={formData.conjunto || ''} onChange={e => setFormData({...formData, conjunto: e.target.value})} />
+                          </div>
+                          <div>
+                            <label className="text-muted small fw-bold mb-1">Ref. do Conjunto</label>
+                            <input type="text" className="form-control shadow-none" placeholder="Ex: CJ-100" value={formData.refConjunto || ''} onChange={e => setFormData({...formData, refConjunto: e.target.value})} />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="col-md-6">
+                        <h6 className="fw-bold text-secondary mb-3 small text-uppercase"><i className="bi bi-calculator me-2 text-warning"></i>Especificações e Custos</h6>
+                        <div className="bg-white p-3 p-md-4 rounded-4 border shadow-sm h-100 d-flex flex-column gap-3">
+                          
+                          <div className="row g-2">
+                            <div className="col-6">
+                              <label className="text-muted small fw-bold mb-1">Tamanho</label>
+                              <select className="form-select shadow-none" value={formData.tamanho || 'M'} onChange={e => setFormData({...formData, tamanho: e.target.value})}>
+                                <option value="PP">Muito Pequeno (PP)</option>
+                                <option value="P">Pequeno (P)</option>
+                                <option value="M">Médio (M)</option>
+                                <option value="G1">Grande (G1)</option>
+                                <option value="G2">Extra Grande (G2)</option>
+                              </select>
+                            </div>
+                            <div className="col-6">
+                              <label className="text-muted small fw-bold mb-1">Unidades (QTD)</label>
+                              <input type="number" className="form-control shadow-none" min="1" value={formData.qtd || 1} onChange={e => setFormData({...formData, qtd: Number(e.target.value)})} />
+                            </div>
+                          </div>
+
+                          <div className="row g-2">
+                            <div className="col-6">
+                              <label className="text-muted small fw-bold mb-1">Horas de Execução</label>
+                              <div className="input-group">
+                                <input type="text" className="form-control shadow-none" placeholder="Ex: 10,5" value={formData.horasExecucao} onChange={e => setFormData({...formData, horasExecucao: e.target.value})} />
+                                <span className="input-group-text bg-light text-muted fw-bold">h</span>
+                              </div>
+                            </div>
+                            <div className="col-6">
+                              <label className="text-muted small fw-bold mb-1">MP + Transformação</label>
+                              <div className="input-group">
+                                <span className="input-group-text bg-light text-muted fw-bold">R$</span>
+                                <input type="text" className="form-control shadow-none" placeholder="Ex: 1500,00" value={formData.custoTransformacao} onChange={e => setFormData({...formData, custoTransformacao: e.target.value})} />
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="mt-auto pt-3 border-top border-2 border-light">
+                            <div className="d-flex justify-content-between align-items-center mb-2">
+                              <span className="text-muted small fw-bold">Custo de Execução <span className="opacity-50">(60 * 1.4 * H)</span>:</span>
+                              <span className="text-secondary fw-bold small">{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(formValoresMatematicos.custoExec)}</span>
+                            </div>
+                            <div className="d-flex justify-content-between align-items-center bg-light p-2 rounded border border-success border-opacity-50">
+                              <span className="text-dark fw-bold text-uppercase" style={{ fontSize: '0.85rem' }}>Valor Total Lançado:</span>
+                              <span className="text-success fw-bold fs-6">{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(formValoresMatematicos.total)}</span>
+                            </div>
+                          </div>
+
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {modalAcao === 'alteracao' && (
+                  <div className="row g-3">
+                    <div className="col-12">
+                      <div className="alert alert-warning border-warning small mb-3">
+                        <i className="bi bi-info-circle-fill me-2"></i>
+                        Ao salvar, este gabarito será movido para a aba de <strong>Alterações</strong> e seu status poderá voltar para Projeto.
+                      </div>
+                      <label className="text-muted small fw-bold mb-1">Descreva o Motivo da Manutenção/Melhoria</label>
+                      <textarea className="form-control shadow-none" rows={4} placeholder="Ex: Reforço da solda no pino base..." value={formData.motivo || ''} onChange={e => setFormData({...formData, motivo: e.target.value})}></textarea>
+                    </div>
+                  </div>
+                )}
+
+                {modalAcao === 'status' && (
+                  <div className="row g-3">
+                    <div className="col-md-7">
+                      <label className="text-muted small fw-bold mb-1">Novo Status</label>
+                      <select className="form-select shadow-none fw-medium" value={formData.status || ''} onChange={e => setFormData({...formData, status: e.target.value})}>
+                        <option value="Projeto">Projeto</option>
+                        <option value="Fabricação">Fabricação</option>
+                        <option value="Tryout">Tryout</option>
+                        <option value="Concluído">Concluído</option>
+                        <option value="Liberado">Liberado</option>
+                      </select>
+                    </div>
+                    <div className="col-md-5">
+                      <label className="text-muted small fw-bold mb-1">Data Efetiva</label>
+                      <input type="date" className="form-control shadow-none fw-medium text-muted" value={formData.data || ''} onChange={e => setFormData({...formData, data: e.target.value})} />
+                    </div>
+                  </div>
+                )}
+
+                {modalAcao === 'detalhes' && itemSelecionado && (
+                  <div className="row g-4 align-items-stretch">
+                    <div className="col-md-6">
+                      <div className="bg-white p-3 p-md-4 rounded-4 border shadow-sm h-100 d-flex flex-column">
+                        <h6 className="fw-bold text-secondary mb-3 small text-uppercase" style={{ letterSpacing: '0.5px' }}><i className="bi bi-box-seam me-2 text-primary"></i>Especificações Físicas</h6>
+                        <div className="d-flex justify-content-between mb-3 pb-2 border-bottom">
+                          <span className="text-muted small fw-bold">Tamanho do Gabarito:</span>
+                          <span className="badge bg-dark rounded-pill px-3 py-2">{itemSelecionado.tamanho}</span>
+                        </div>
+                        <div className="d-flex justify-content-between mt-auto">
+                          <span className="text-muted small fw-bold">Dispositivos Produzidos (QTD):</span>
+                          <span className="text-dark small fw-bold">{itemSelecionado.qtd} un</span>
+                        </div>
+                      </div>
+                    </div>
+                    
+                    <div className="col-md-6">
+                      <div className="bg-white p-3 p-md-4 rounded-4 border shadow-sm h-100 d-flex flex-column">
+                        <h6 className="fw-bold text-secondary mb-3 small text-uppercase" style={{ letterSpacing: '0.5px' }}><i className="bi bi-stopwatch me-2 text-warning"></i>Tempo de Execução</h6>
+                        <div className="d-flex justify-content-between mb-3 pb-2 border-bottom">
+                          <span className="text-muted small fw-bold">Horas Investidas:</span>
+                          <span className="text-dark small fw-bold">{itemSelecionado.horasExecucao} h</span>
+                        </div>
+                        <div className="d-flex justify-content-between mt-auto">
+                          <span className="text-muted small fw-bold">Média Custo/Hora:</span>
+                          <span className="text-dark small fw-bold">
+                            {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format((itemSelecionado.custoExecucao || 0) / (itemSelecionado.horasExecucao || 1))}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="col-12">
+                      <div className="bg-white p-4 rounded-4 border shadow-sm border-start border-4 border-info">
+                         <h6 className="fw-bold text-secondary mb-3 small text-uppercase" style={{ letterSpacing: '0.5px' }}><i className="bi bi-cash-coin me-2 text-success"></i>Composição do Valor Total do Imobilizado</h6>
+                         
+                         <div className="d-flex justify-content-between align-items-center mb-2">
+                            <span className="text-muted small fw-bold">MP + Custo de Transformação:</span>
+                            <span className="text-dark fw-medium">{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(itemSelecionado.custoTransformacao || 0)}</span>
+                         </div>
+                         <div className="d-flex justify-content-between align-items-center mb-3">
+                            <span className="text-muted small fw-bold">Média de Projeto e Execução <span className="opacity-50">(60 * 1.4 * H)</span>:</span>
+                            <span className="text-dark fw-medium">{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(itemSelecionado.custoExecucao || 0)}</span>
+                         </div>
+                         
+                         <div className="d-flex justify-content-between align-items-center mt-3 pt-3 border-top border-2">
+                            <span className="text-dark fw-bold text-uppercase">Valor Total Lançado:</span>
+                            <span className="text-primary fw-bold fs-4">{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(itemSelecionado.valorTotal || 0)}</span>
+                         </div>
+                       </div>
+                    </div>
+                  </div>
+                )}
+
+              </div>
+
+              <div className="card-footer bg-white p-3 px-md-4 d-flex justify-content-end border-top flex-shrink-0">
+                {modalAcao === 'detalhes' || modalAcao === 'painel' ? (
+                  <button className="btn btn-primary fw-bold px-4 shadow-sm" onClick={() => setModalAcao(null)}>Fechar Janela</button>
+                ) : (
+                  <>
+                    <button className="btn btn-light fw-bold text-muted me-2 border shadow-sm px-4" onClick={() => setModalAcao(null)}>Cancelar</button>
+                    <button 
+                      className={`btn fw-bold px-4 shadow-sm ${modalAcao === 'novo' || modalAcao === 'editar' ? 'btn-primary' : modalAcao === 'alteracao' ? 'btn-warning text-dark' : 'btn-success'}`} 
+                      onClick={handleSalvarAcao}
+                    >
+                      {modalAcao === 'novo' ? 'Salvar Cadastro' : 'Confirmar Ação'}
+                    </button>
+                  </>
+                )}
+              </div>
+
+            </div>
+          </div>
+        )}
+
+      </div>
+    </>
+  );
+};
