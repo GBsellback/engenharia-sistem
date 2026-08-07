@@ -5,6 +5,13 @@ interface HistoricoGabarito {
   data: string;
 }
 
+interface AlteracaoItem {
+  revisao: string;
+  motivo: string;
+  data: string;
+  status: string; 
+}
+
 interface GabaritoItem {
   id: string;
   referencia: string;
@@ -16,6 +23,7 @@ interface GabaritoItem {
   revisao?: string; 
   motivo?: string;
   historico?: HistoricoGabarito[];
+  listaAlteracoes?: AlteracaoItem[]; 
   
   tamanho?: string;
   qtd?: number;
@@ -33,15 +41,25 @@ export const Gabaritos = () => {
   const [abaAtiva, setAbaAtiva] = useState<'base' | 'alteracoes'>('base');
   const [termoBusca, setTermoBusca] = useState('');
 
-  const [modalAcao, setModalAcao] = useState<'painel' | 'editar' | 'alteracao' | 'status' | 'detalhes' | 'novo' | null>(null);
+  const [modalAcao, setModalAcao] = useState<'painel' | 'editar' | 'alteracao' | 'historico_alteracoes' | 'status' | 'detalhes' | 'novo' | null>(null);
   const [itemSelecionado, setItemSelecionado] = useState<GabaritoItem | null>(null);
   const [formData, setFormData] = useState<any>({});
+  
+  const [showStatusDropdown, setShowStatusDropdown] = useState(false);
+  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [calendarView, setCalendarView] = useState(new Date());
+
+  const statusList = ['Projeto', 'Fabricação', 'Tryout', 'Concluído'];
+  const meses = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+  const diasSemana = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'];
 
   const carregarGabaritos = () => {
-    fetch('http://localhost:3000/api/dashboard')
+    fetch('http://localhost:3000/api/gabaritos')
       .then((res) => res.json())
       .then((data) => {
-        const dadosReais = (data.gabaritos || []).map((gab: any) => {
+        const arraySeguro = Array.isArray(data) ? data : [];
+        
+        const dadosReais = arraySeguro.map((gab: any) => {
           const h = Number(gab.horas) || 0;
           const transf = Number(gab.mp_custo_transformacao) || 0;
           const custoExecucaoCalc = Number(gab.media_projeto_execucao) || (60 * 1.4 * h);
@@ -55,6 +73,9 @@ export const Gabaritos = () => {
             refConjunto: gab.ref_conjunto || '', 
             data: gab.data_criacao || '',        
             status: gab.status_atual || 'Projeto',
+            revisao: gab.revisao || 'Rev 00', 
+            motivo: gab.motivo || '',         
+            listaAlteracoes: gab.lista_alteracoes || [], 
             tamanho: gab.tamanho || 'M',
             qtd: Number(gab.qtd) || 1,
             custoTransformacao: transf,
@@ -87,15 +108,14 @@ export const Gabaritos = () => {
     if (!buscaMatch) return false;
 
     if (abaAtiva === 'base') {
-      return !gab.revisao || gab.revisao === 'Rev 00';
+      return true; 
     } else {
-      return gab.revisao && gab.revisao !== 'Rev 00';
+      return gab.revisao && gab.revisao !== 'Rev 00'; 
     }
   });
 
   const getStatusColorHex = (status: string | undefined) => {
     switch(status) {
-      case 'Liberado': return '#10b981';
       case 'Concluído': return '#10b981'; 
       case 'Tryout': return '#f59e0b';
       case 'Fabricação': return '#3b82f6';
@@ -104,10 +124,18 @@ export const Gabaritos = () => {
     }
   };
 
-  const abrirModalAcao = (acao: 'painel' | 'editar' | 'alteracao' | 'status' | 'detalhes' | 'novo', item?: GabaritoItem | null, e?: React.MouseEvent) => {
+  const getProximoStatus = (statusAtual: string) => {
+    const indice = statusList.indexOf(statusAtual);
+    if (indice === -1 || indice === statusList.length - 1) return statusAtual; 
+    return statusList[indice + 1];
+  };
+
+  const abrirModalAcao = (acao: 'painel' | 'editar' | 'alteracao' | 'historico_alteracoes' | 'status' | 'detalhes' | 'novo', item?: GabaritoItem | null, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     setItemSelecionado(item || null);
     setModalAcao(acao);
+    setShowStatusDropdown(false); 
+    setShowDatePicker(false);
     
     if (acao === 'novo') {
       setFormData({ 
@@ -123,7 +151,18 @@ export const Gabaritos = () => {
     } else if (acao === 'alteracao') {
       setFormData({ motivo: '' });
     } else if (acao === 'status' && item) {
-      setFormData({ status: item.status, data: new Date().toISOString().split('T')[0] });
+      
+      // INTELIGÊNCIA RESTAURADA: Identifica contexto e busca o status correspondente
+      const isContextoAlteracao = abaAtiva === 'alteracoes' && item.listaAlteracoes && item.listaAlteracoes.length > 0;
+      const statusAlvo = isContextoAlteracao ? item.listaAlteracoes![0].status : item.status;
+      
+      const todayStr = new Date().toISOString().split('T')[0];
+      setFormData({ 
+        status: getProximoStatus(statusAlvo || 'Projeto'), 
+        data: todayStr,
+        isContextoAlteracao // Memoriza a flag para o momento do clique em "Salvar"
+      });
+      setCalendarView(new Date()); 
     }
   };
 
@@ -134,7 +173,7 @@ export const Gabaritos = () => {
   };
 
   const handleSalvarAcao = async () => {
-    if (modalAcao === 'detalhes' || modalAcao === 'painel') {
+    if (modalAcao === 'detalhes' || modalAcao === 'painel' || modalAcao === 'historico_alteracoes') {
       setModalAcao(null);
       return;
     }
@@ -148,7 +187,6 @@ export const Gabaritos = () => {
       const execucaoCalculada = 60 * 1.4 * horasNumber;
       const totalCalculado = transformacaoNumber + execucaoCalculada;
       
-      // PAYLOAD EXATO PARA O SEU BANCO DE DADOS
       let body: any = { 
         nome: formData.nome || '',
         referencia: formData.referencia || '',
@@ -163,18 +201,22 @@ export const Gabaritos = () => {
       };
 
       if (modalAcao === 'novo') {
-        body.status_atual = formData.tipoCadastro === 'existente' ? 'Liberado' : 'Projeto';
+        body.status_atual = formData.tipoCadastro === 'existente' ? 'Concluído' : 'Projeto';
         body.data_criacao = new Date().toISOString().split('T')[0];
-      } else if (modalAcao !== 'novo' && itemSelecionado) {
+      } else if (itemSelecionado) {
         url += `/${itemSelecionado.id}`;
         method = 'PUT';
         
         if (modalAcao === 'status') {
-          url += '/status';
-          // Se o backend de edição de status exigir chaves específicas, ajuste aqui.
-          // Por padrão, mantemos os dados base atualizados.
+          // DIREÇÃO CORRETA: Redireciona para atualizar Alteração ou Projeto Base
+          url += formData.isContextoAlteracao ? '/status-alteracao' : '/status';
+          
+          // ADAPTADOR: Envia os parâmetros para cobrir qualquer versão do seu backend
           body.status_atual = formData.status;
           body.data_criacao = formData.data; 
+          body.novoStatus = formData.status; 
+          body.dataMudanca = formData.data;
+          
         } else if (modalAcao === 'alteracao') {
           url += '/alteracao'; 
           body.motivo = formData.motivo;
@@ -212,9 +254,52 @@ export const Gabaritos = () => {
 
   const formValoresMatematicos = calculoEmTempoReal();
 
+  const formatarDataVisual = (dataStr: string) => {
+    if (!dataStr) return '';
+    const [ano, mes, dia] = dataStr.split('-');
+    const nomeMes = meses[parseInt(mes, 10) - 1].substring(0, 3);
+    return `${dia} de ${nomeMes}, ${ano}`;
+  };
+
+  const renderCalendarDays = () => {
+    const year = calendarView.getFullYear();
+    const month = calendarView.getMonth();
+    const daysCount = new Date(year, month + 1, 0).getDate();
+    const firstDay = new Date(year, month, 1).getDay();
+
+    const days = [];
+    for (let i = 0; i < firstDay; i++) {
+      days.push(<div key={`empty-${i}`} style={{ width: '14.28%', padding: '4px' }}></div>);
+    }
+    for (let d = 1; d <= daysCount; d++) {
+      const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      const isSelected = formData.data === dateStr;
+
+      days.push(
+        <div key={d} className="text-center" style={{ width: '14.28%', padding: '4px' }}>
+          <button
+            className={`btn btn-sm w-100 rounded-pill fw-bold transition-all ${isSelected ? 'btn-primary shadow-sm text-white' : 'btn-light text-secondary hover-bg-light border-0 bg-transparent'}`}
+            onClick={(e) => {
+              e.preventDefault();
+              setFormData({...formData, data: dateStr});
+              setShowDatePicker(false);
+            }}
+            style={{ height: '38px', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto', fontSize: '0.9rem' }}
+          >
+            {d}
+          </button>
+        </div>
+      );
+    }
+    return days;
+  };
+
   if (carregando) {
     return <div className="p-5 text-center fw-bold text-muted">Carregando inventário...</div>;
   }
+
+  const isModoAlteracaoUI = abaAtiva === 'alteracoes' && itemSelecionado?.listaAlteracoes && itemSelecionado.listaAlteracoes.length > 0;
+  const statusExibicaoVisual = isModoAlteracaoUI ? (itemSelecionado?.listaAlteracoes![0].status || 'Projeto') : itemSelecionado?.status;
 
   return (
     <>
@@ -247,6 +332,26 @@ export const Gabaritos = () => {
         @keyframes slideDownControl {
           from { opacity: 0; transform: translateY(-10px); }
           to { opacity: 1; transform: translateY(0); }
+        }
+
+        .custom-date-input::-webkit-calendar-picker-indicator {
+          background: transparent;
+          bottom: 0;
+          color: transparent;
+          cursor: pointer;
+          height: auto;
+          left: 0;
+          position: absolute;
+          right: 0;
+          top: 0;
+          width: auto;
+        }
+        .custom-date-input:focus {
+          box-shadow: none !important;
+          outline: none !important;
+        }
+        .hover-bg-light:hover {
+          background-color: #f1f5f9 !important;
         }
       `}</style>
 
@@ -295,7 +400,7 @@ export const Gabaritos = () => {
                   transition: 'left 0.3s cubic-bezier(0.25, 1, 0.5, 1)', zIndex: 1
                 }}
               ></div>
-              <button className={`btn btn-sm rounded-pill border-0 position-relative w-50 ${abaAtiva === 'base' ? 'text-white fw-bold' : 'text-muted fw-medium'}`} style={{ zIndex: 2, transition: 'color 0.3s' }} onClick={() => setAbaAtiva('base')}>Projetos Base (Novos)</button>
+              <button className={`btn btn-sm rounded-pill border-0 position-relative w-50 ${abaAtiva === 'base' ? 'text-white fw-bold' : 'text-muted fw-medium'}`} style={{ zIndex: 2, transition: 'color 0.3s' }} onClick={() => setAbaAtiva('base')}>Projetos</button>
               <button className={`btn btn-sm rounded-pill border-0 position-relative w-50 ${abaAtiva === 'alteracoes' ? 'text-white fw-bold' : 'text-muted fw-medium'}`} style={{ zIndex: 2, transition: 'color 0.3s' }} onClick={() => setAbaAtiva('alteracoes')}>Alterações / Melhorias</button>
             </div>
             
@@ -306,13 +411,24 @@ export const Gabaritos = () => {
         </div>
 
         <div className="flex-grow-1" style={{ paddingRight: '4px' }}>
-          <div className="d-flex text-muted fw-bold text-uppercase px-4 mb-2 small" style={{ letterSpacing: '0.5px' }}>
-            <div style={{ width: '20%' }}>Referência</div>
-            <div style={{ width: '35%' }}>Dispositivo</div>
-            <div style={{ width: '20%' }}>Aplicação</div>
-            <div style={{ width: '15%', textAlign: 'center' }}>Status Atual</div>
-            <div style={{ width: '10%', textAlign: 'center' }}>Ações</div>
-          </div>
+          
+          {abaAtiva === 'base' ? (
+            <div className="d-flex text-muted fw-bold text-uppercase px-4 mb-2 small" style={{ letterSpacing: '0.5px' }}>
+              <div style={{ width: '20%' }}>Referência</div>
+              <div style={{ width: '35%' }}>Dispositivo</div>
+              <div style={{ width: '20%' }}>Aplicação</div>
+              <div style={{ width: '15%', textAlign: 'center' }}>Status Atual</div>
+              <div style={{ width: '10%', textAlign: 'center' }}>Ações</div>
+            </div>
+          ) : (
+            <div className="d-flex text-muted fw-bold text-uppercase px-4 mb-2 small" style={{ letterSpacing: '0.5px' }}>
+              <div style={{ width: '25%' }}>Gabarito (Ref)</div>
+              <div style={{ width: '15%' }}>Revisão</div>
+              <div style={{ width: '35%' }}>Motivo da Alteração</div>
+              <div style={{ width: '15%', textAlign: 'center' }}>Etapa Alteração</div>
+              <div style={{ width: '10%', textAlign: 'center' }}>Ações</div>
+            </div>
+          )}
 
           <div className="d-flex flex-column gap-2 pb-5">
             {gabaritosFiltrados.length === 0 ? (
@@ -322,9 +438,12 @@ export const Gabaritos = () => {
               </div>
             ) : (
               gabaritosFiltrados.map((item) => {
-                const hexColor = getStatusColorHex(item.status);
+                
+                const itemContextoAlt = item.listaAlteracoes && item.listaAlteracoes.length > 0;
+                const statusListagem = abaAtiva === 'alteracoes' && itemContextoAlt ? (item.listaAlteracoes![0].status || 'Projeto') : item.status;
+                const hexColor = getStatusColorHex(statusListagem);
 
-                return (
+                return abaAtiva === 'base' ? (
                   <div 
                     key={item.id} 
                     className="bg-white p-3 shadow-sm rounded-4 border card-gabarito hover-row" 
@@ -341,7 +460,41 @@ export const Gabaritos = () => {
                         <span className="text-muted" style={{ fontSize: '0.75rem' }}>Ref: {item.refConjunto}</span>
                       </div>
                       <div style={{ width: '15%', textAlign: 'center' }}>
-                        <span className="badge rounded-pill px-3 py-2 shadow-sm" style={{ backgroundColor: hexColor, color: '#fff' }}>{item.status}</span>
+                        <span className="badge rounded-pill px-3 py-2 shadow-sm" style={{ backgroundColor: hexColor, color: '#fff' }}>{statusListagem}</span>
+                      </div>
+                      <div style={{ width: '10%' }} className="d-flex justify-content-center">
+                        <div className="btn-action-circle">
+                          <i className="bi bi-three-dots"></i>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div 
+                    key={item.id} 
+                    className="bg-white p-3 shadow-sm rounded-4 border card-gabarito hover-row" 
+                    style={{ borderLeft: `6px solid #f59e0b`, cursor: 'pointer' }} 
+                    onClick={(e) => abrirModalAcao('painel', item, e)}
+                  >
+                    <div className="d-flex align-items-center">
+                      <div style={{ width: '25%' }} className="pe-2">
+                        <div className="fw-bold text-dark fs-6">{item.referencia}</div>
+                        <div className="text-muted" style={{ fontSize: '0.75rem' }} title={item.nome}>
+                          {item.nome.length > 35 ? item.nome.substring(0, 35) + '...' : item.nome}
+                        </div>
+                      </div>
+                      <div style={{ width: '15%' }}>
+                        <span className="badge rounded-pill px-3 py-2 shadow-sm" style={{ backgroundColor: '#fef3c7', color: '#b45309', border: '1px solid #fde68a' }}>
+                          {item.revisao}
+                        </span>
+                      </div>
+                      <div style={{ width: '35%' }} className="pe-3">
+                        <div className="text-secondary fw-medium" style={{ fontSize: '0.9rem', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                          {item.motivo || "Nenhum motivo registrado."}
+                        </div>
+                      </div>
+                      <div style={{ width: '15%', textAlign: 'center' }}>
+                        <span className="badge rounded-pill px-3 py-2 shadow-sm" style={{ backgroundColor: hexColor, color: '#fff' }}>{statusListagem}</span>
                       </div>
                       <div style={{ width: '10%' }} className="d-flex justify-content-center">
                         <div className="btn-action-circle">
@@ -356,7 +509,6 @@ export const Gabaritos = () => {
           </div>
         </div>
 
-        {/* MODAIS GLOBAIS DE INTERAÇÃO */}
         {modalAcao && (
           <div 
             style={{
@@ -370,9 +522,11 @@ export const Gabaritos = () => {
               className="card border-0 shadow-lg" 
               style={{ 
                 width: '95%', 
-                maxWidth: (modalAcao === 'detalhes' || modalAcao === 'novo' || modalAcao === 'editar' || modalAcao === 'painel') ? '1000px' : '500px', 
-                borderRadius: '16px', overflow: 'hidden', animation: 'slideDownControl 0.2s ease-out',
-                maxHeight: '95vh', overflowY: 'auto'
+                maxWidth: (modalAcao === 'detalhes' || modalAcao === 'novo' || modalAcao === 'editar' || modalAcao === 'painel' || modalAcao === 'historico_alteracoes' || modalAcao === 'status') ? '900px' : '500px', 
+                borderRadius: '16px', 
+                overflow: modalAcao === 'status' ? 'visible' : 'hidden', 
+                animation: 'slideDownControl 0.2s ease-out',
+                maxHeight: '95vh'
               }}
               onClick={(e) => e.stopPropagation()}
             >
@@ -382,8 +536,9 @@ export const Gabaritos = () => {
                   <h5 className="fw-bold text-dark mb-0 d-flex align-items-center">
                     {modalAcao === 'novo' && <><i className="bi bi-node-plus-fill me-2 text-primary"></i> Cadastrar Novo Gabarito</>}
                     {modalAcao === 'editar' && <><i className="bi bi-pencil-square me-2 text-primary"></i> Editar Cadastro</>}
-                    {modalAcao === 'alteracao' && <><i className="bi bi-exclamation-triangle me-2 text-warning"></i> Solicitar Alteração</>}
-                    {modalAcao === 'status' && <><i className="bi bi-check2-circle me-2 text-success"></i> Atualizar Status</>}
+                    {modalAcao === 'alteracao' && <><i className="bi bi-tools me-2 text-warning"></i> Registrar Nova Alteração</>}
+                    {modalAcao === 'historico_alteracoes' && <><i className="bi bi-clock-history me-2 text-warning"></i> Histórico de Alterações e Melhorias</>}
+                    {modalAcao === 'status' && <><i className="bi bi-check2-circle me-2 text-success"></i> Atualizar Etapa {formData.isContextoAlteracao ? 'da Alteração' : 'do Projeto'}</>}
                     {modalAcao === 'detalhes' && <><i className="bi bi-bar-chart-steps me-2 text-info"></i> Detalhamento e Relatório de Custos</>}
                     {modalAcao === 'painel' && <><i className="bi bi-gear-wide-connected me-2 text-primary"></i> Gestão do Gabarito</>}
                   </h5>
@@ -393,77 +548,232 @@ export const Gabaritos = () => {
                 <button className="btn-close" onClick={() => setModalAcao(null)} style={{ cursor: 'pointer' }}></button>
               </div>
 
-              <div className="card-body p-4 p-md-5 bg-light">
+              <div className="card-body p-4 p-md-5 bg-light" style={{ overflowY: modalAcao === 'status' ? 'visible' : 'auto' }}>
                 
                 {modalAcao === 'painel' && itemSelecionado && (
-                   <div className="row g-4 align-items-stretch">
+                   <div className="row g-4 align-items-stretch justify-content-center">
                      
-                     <div className="col-lg-4">
+                     <div className="col-md-6">
                        <h6 className="fw-bold text-secondary small mb-3 text-uppercase" style={{ letterSpacing: '0.5px' }}><i className="bi bi-info-circle-fill me-2 text-primary"></i>Detalhes do Cadastro</h6>
-                       <div className="bg-white p-3 p-md-4 rounded-4 shadow-sm border h-100 d-flex flex-column">
-                         <div className="d-flex justify-content-between mb-3 pb-2 border-bottom">
-                           <span className="text-muted small fw-bold">Data de Registro:</span>
-                           <span className="text-dark small fw-bold">{itemSelecionado.data}</span>
+                       <div className="bg-white p-4 rounded-4 shadow-sm border h-100 d-flex flex-column">
+                         <div className="d-flex justify-content-between mb-3 pb-3 border-bottom">
+                           <span className="text-muted fw-bold">Data de Registro:</span>
+                           <span className="text-dark fw-bold">{itemSelecionado.data}</span>
                          </div>
-                         <div className="d-flex justify-content-between mb-3 pb-2 border-bottom">
-                           <span className="text-muted small fw-bold">ID do Sistema:</span>
-                           <span className="text-dark small fw-bold">{String(itemSelecionado.id).padStart(4, '0')}</span>
+                         <div className="d-flex justify-content-between mb-3 pb-3 border-bottom">
+                           <span className="text-muted fw-bold">ID do Sistema:</span>
+                           <span className="text-dark fw-bold">{String(itemSelecionado.id).padStart(4, '0')}</span>
                          </div>
-                         <div className="d-flex justify-content-between mb-3 pb-2 border-bottom">
-                           <span className="text-muted small fw-bold">Status Atual:</span>
-                           <span className="badge rounded-pill px-2 py-1" style={{ backgroundColor: getStatusColorHex(itemSelecionado.status), color: '#fff' }}>{itemSelecionado.status}</span>
+                         <div className="d-flex justify-content-between mb-3 pb-3 border-bottom">
+                           <span className="text-muted fw-bold">Tamanho Base:</span>
+                           <span className="badge bg-dark rounded-pill px-3 py-1">{itemSelecionado.tamanho}</span>
                          </div>
-                         <div className="flex-grow-1 d-flex flex-column justify-content-center mt-2">
-                           {itemSelecionado.motivo ? (
-                             <div>
-                               <span className="text-muted small fw-bold d-block mb-1">Motivo / Alteração:</span>
-                               <span className="text-dark small d-block bg-light p-2 rounded border border-warning" style={{ borderLeft: '3px solid #f59e0b !important' }}>{itemSelecionado.motivo}</span>
-                             </div>
-                           ) : (
-                             <div className="text-muted small fst-italic text-center opacity-50">Nenhum registro de alteração.</div>
-                           )}
+                         <div className="d-flex justify-content-between mt-auto pt-3 bg-light px-3 py-2 rounded">
+                           <span className="text-dark fw-bold">Etapa de Trabalho:</span>
+                           <span className="badge rounded-pill px-3 py-2 shadow-sm" style={{ backgroundColor: getStatusColorHex(statusExibicaoVisual), color: '#fff' }}>{statusExibicaoVisual}</span>
                          </div>
                        </div>
                      </div>
 
-                     <div className="col-lg-4">
+                     <div className="col-md-6">
                        <h6 className="fw-bold text-secondary small mb-3 text-uppercase" style={{ letterSpacing: '0.5px' }}><i className="bi bi-lightning-charge-fill me-2 text-warning"></i>Ações de Gestão</h6>
-                       <div className="bg-white p-3 p-md-4 rounded-4 shadow-sm border h-100 d-flex flex-column justify-content-center gap-3">
-                         <button className="btn btn-sm fw-bold w-100 text-start py-2 px-3 btn-gestao btn-gestao-edit rounded-3" onClick={(e) => abrirModalAcao('editar', itemSelecionado, e)}>
-                           <i className="bi bi-pencil-square me-2 fs-6"></i> Editar Cadastro
+                       <div className="bg-white p-4 rounded-4 shadow-sm border h-100 d-flex flex-column justify-content-center gap-3">
+                         
+                         <button className="btn fw-bold w-100 text-start py-3 px-4 btn-gestao btn-gestao-edit rounded-3" onClick={(e) => abrirModalAcao('editar', itemSelecionado, e)}>
+                           <i className="bi bi-pencil-square me-3 fs-5"></i> Editar Cadastro
                          </button>
-                         <button className="btn btn-sm fw-bold w-100 text-start py-2 px-3 btn-gestao btn-gestao-warn rounded-3" onClick={(e) => abrirModalAcao('alteracao', itemSelecionado, e)}>
-                           <i className="bi bi-exclamation-triangle me-2 fs-6"></i> Solicitar Alteração
+                         
+                         <button className="btn fw-bold w-100 text-start py-3 px-4 btn-gestao btn-gestao-warn rounded-3" onClick={(e) => abrirModalAcao('historico_alteracoes', itemSelecionado, e)}>
+                           <i className="bi bi-clock-history me-3 fs-5"></i> Histórico de Alterações
                          </button>
-                         <button className="btn btn-sm fw-bold w-100 text-start py-2 px-3 btn-gestao btn-gestao-success rounded-3" onClick={(e) => abrirModalAcao('status', itemSelecionado, e)}>
-                           <i className="bi bi-check2-circle me-2 fs-6"></i> Atualizar Status
-                         </button>
-                         <button className="btn btn-sm fw-bold w-100 text-start py-2 px-3 btn-gestao btn-gestao-info rounded-3 mt-1" onClick={(e) => abrirModalAcao('detalhes', itemSelecionado, e)}>
-                           <i className="bi bi-file-earmark-bar-graph me-2 fs-6"></i> Detalhamento de Custos
-                         </button>
-                       </div>
-                     </div>
 
-                     <div className="col-lg-4">
-                       <h6 className="fw-bold text-secondary small mb-3 text-uppercase" style={{ letterSpacing: '0.5px' }}><i className="bi bi-clock-fill me-2 text-info"></i>Histórico Recente</h6>
-                       <div className="bg-white p-3 p-md-4 rounded-4 shadow-sm border h-100 d-flex flex-column justify-content-center overflow-hidden">
-                         <div className="border-start border-2 border-light ms-2 ps-3 py-1 position-relative">
-                           {itemSelecionado.historico && itemSelecionado.historico.length > 0 ? (
-                             itemSelecionado.historico.slice(-4).reverse().map((h, idx) => (
-                               <div key={idx} className="mb-3 position-relative">
-                                 <div className="position-absolute rounded-circle" style={{ width: '12px', height: '12px', left: '-22px', top: '2px', border: '3px solid white', backgroundColor: getStatusColorHex(h.status), boxShadow: '0 0 0 1px #e2e8f0' }}></div>
-                                 <div className="fw-bold text-dark" style={{ fontSize: '0.8rem' }}>{h.status}</div>
-                                 <div className="text-muted" style={{ fontSize: '0.7rem' }}>{h.data}</div>
-                               </div>
-                             ))
-                           ) : (
-                             <div className="text-muted small">Sem histórico registrado.</div>
-                           )}
-                         </div>
+                         <button className="btn fw-bold w-100 text-start py-3 px-4 btn-gestao btn-gestao-success rounded-3" onClick={(e) => abrirModalAcao('status', itemSelecionado, e)}>
+                           <i className="bi bi-check2-circle me-3 fs-5"></i> Atualizar Etapa {isModoAlteracaoUI && '(Alteração)'}
+                         </button>
+                         
+                         <button className="btn fw-bold w-100 text-start py-3 px-4 btn-gestao btn-gestao-info rounded-3" onClick={(e) => abrirModalAcao('detalhes', itemSelecionado, e)}>
+                           <i className="bi bi-file-earmark-bar-graph me-3 fs-5"></i> Detalhamento de Custos
+                         </button>
                        </div>
                      </div>
 
                    </div>
+                )}
+
+                {modalAcao === 'historico_alteracoes' && itemSelecionado && (
+                  <div className="row g-4">
+                    <div className="col-12">
+                      <div className="d-flex justify-content-between align-items-center mb-4">
+                         <h6 className="fw-bold text-secondary mb-0 text-uppercase" style={{ letterSpacing: '0.5px' }}>Linha do Tempo de Manutenções</h6>
+                         <button className="btn btn-success fw-bold shadow-sm px-4" onClick={(e) => abrirModalAcao('alteracao', itemSelecionado, e)}>
+                           <i className="bi bi-plus-lg me-2"></i> Nova Alteração
+                         </button>
+                      </div>
+
+                      <div className="bg-white p-4 p-md-5 rounded-4 shadow-sm border">
+                         {itemSelecionado.listaAlteracoes && itemSelecionado.listaAlteracoes.length > 0 ? (
+                           <div className="position-relative">
+                             <div className="position-absolute" style={{ left: '9px', top: '10px', bottom: '10px', width: '2px', backgroundColor: '#e2e8f0' }}></div>
+                             
+                             {itemSelecionado.listaAlteracoes.map((alt, index) => {
+                                const isUltima = index === 0; 
+                                
+                                return (
+                                 <div key={index} className="ms-4 position-relative mb-5">
+                                   <div className={`position-absolute rounded-circle shadow-sm ${isUltima ? 'bg-warning' : 'bg-secondary'}`} style={{ width: '20px', height: '20px', left: '-33px', top: '2px', border: '4px solid white' }}></div>
+                                   
+                                   <div className="d-flex justify-content-between align-items-center mb-2">
+                                     <div className="d-flex align-items-center gap-2">
+                                         <span className="badge rounded-pill px-3 py-2" style={{ backgroundColor: isUltima ? '#fef3c7' : '#f1f5f9', color: isUltima ? '#b45309' : '#64748b', border: `1px solid ${isUltima ? '#fde68a' : '#e2e8f0'}` }}>
+                                            {alt.revisao}
+                                         </span>
+                                         <span className="text-muted small fw-bold"><i className="bi bi-calendar-event me-1"></i> {alt.data}</span>
+                                     </div>
+
+                                     {isUltima ? (
+                                        <div className="d-flex align-items-center gap-2">
+                                            <span className="text-muted small fw-bold me-1">Etapa Atual:</span>
+                                            <span className="badge rounded-pill px-3 py-1 shadow-sm fs-6" style={{ backgroundColor: getStatusColorHex(alt.status || 'Projeto'), color: '#fff' }}>{alt.status || 'Projeto'}</span>
+                                        </div>
+                                     ) : (
+                                         <span className="badge rounded-pill px-3 py-1 bg-success text-white shadow-sm"><i className="bi bi-check-all me-1"></i> Concluído</span>
+                                     )}
+                                   </div>
+
+                                   <div className="bg-light p-3 rounded-3 border">
+                                     <p className="text-dark mb-0 fw-medium">{alt.motivo}</p>
+                                   </div>
+                                 </div>
+                               )
+                             })}
+                           </div>
+                         ) : (
+                           <div className="text-center py-5">
+                             <i className="bi bi-inbox text-muted mb-3" style={{ fontSize: '3rem', opacity: 0.5 }}></i>
+                             <h6 className="fw-bold text-muted">Nenhuma alteração registrada para este gabarito.</h6>
+                             <p className="text-muted small">A peça ainda se encontra no seu projeto original base (Rev 00).</p>
+                           </div>
+                         )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {modalAcao === 'status' && (
+                  <div 
+                    className="row justify-content-center position-relative"
+                    style={{ 
+                      paddingBottom: showDatePicker ? '310px' : showStatusDropdown ? '110px' : '0', 
+                      transition: 'padding-bottom 0.3s cubic-bezier(0.4, 0, 0.2, 1)' 
+                    }}
+                  >
+                    
+                    {(showStatusDropdown || showDatePicker) && (
+                       <div 
+                         className="position-fixed top-0 start-0 w-100 h-100" 
+                         style={{ zIndex: 9998 }} 
+                         onClick={(e) => { e.stopPropagation(); setShowStatusDropdown(false); setShowDatePicker(false); }}
+                       ></div>
+                    )}
+
+                    <div className="col-md-11">
+                      <div className="d-flex flex-column flex-md-row gap-4">
+                        
+                        <div className="flex-grow-1 position-relative">
+                           <div 
+                             className="bg-white border border-2 border-light rounded-4 d-flex align-items-center p-2 transition-all shadow-sm" 
+                             onClick={() => { setShowDatePicker(false); setShowStatusDropdown(!showStatusDropdown); }} 
+                             style={{ cursor: 'pointer' }}
+                           >
+                              <div className="bg-primary text-white rounded-3 d-flex align-items-center justify-content-center ms-1 me-3 shadow-sm" style={{ width: '48px', height: '48px' }}>
+                                 <i className="bi bi-tag-fill fs-5"></i>
+                              </div>
+                              <div className="flex-grow-1 d-flex flex-column justify-content-center mt-1">
+                                 <span className="text-muted fw-bold text-uppercase" style={{ fontSize: '0.65rem', letterSpacing: '0.5px' }}>Etapa do Projeto</span>
+                                 <span className="fw-bold text-dark" style={{ fontSize: '1.1rem', marginTop: '-2px' }}>{formData.status}</span>
+                              </div>
+                              <div className="me-3 text-muted">
+                                 <i className={`bi bi-chevron-${showStatusDropdown ? 'up' : 'down'}`}></i>
+                              </div>
+                           </div>
+                           
+                           {showStatusDropdown && (
+                              <div className="position-absolute bg-white border border-light rounded-4 shadow-lg p-3 w-100" style={{ top: '105%', left: '0', zIndex: 9999 }}>
+                                <div className="row g-2">
+                                  {statusList.map(s => (
+                                    <div className="col-6" key={s}>
+                                      <button
+                                        className={`btn w-100 rounded-pill fw-bold py-2 transition-all ${formData.status === s ? 'btn-primary shadow-sm' : 'bg-light text-muted border-0 hover-bg-light'}`}
+                                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); setFormData({...formData, status: s}); setShowStatusDropdown(false); }}
+                                      >
+                                        {s}
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                           )}
+                        </div>
+
+                        <div className="flex-grow-1 position-relative">
+                           <div 
+                             className="bg-white border border-2 border-light rounded-4 shadow-sm d-flex align-items-center p-2 position-relative"
+                             onClick={() => { setShowStatusDropdown(false); setShowDatePicker(!showDatePicker); }}
+                             style={{ cursor: 'pointer' }}
+                           >
+                              <div className="bg-primary text-white rounded-3 d-flex align-items-center justify-content-center ms-1 me-3 shadow-sm" style={{ width: '48px', height: '48px' }}>
+                                 <i className="bi bi-calendar3 fs-5"></i>
+                              </div>
+                              <div className="flex-grow-1 d-flex flex-column justify-content-center mt-1">
+                                 <span className="text-muted fw-bold text-uppercase" style={{ fontSize: '0.65rem', letterSpacing: '0.5px' }}>Data Efetiva</span>
+                                 <span className="fw-bold text-dark" style={{ fontSize: '1.1rem', marginTop: '-2px' }}>
+                                    {formatarDataVisual(formData.data)}
+                                 </span>
+                              </div>
+                              <div className="me-3 text-muted">
+                                 <i className={`bi bi-chevron-${showDatePicker ? 'up' : 'down'}`}></i>
+                              </div>
+                           </div>
+
+                           {showDatePicker && (
+                             <div className="position-absolute bg-white border border-light rounded-4 shadow-lg p-3" style={{ top: '105%', left: '50%', transform: 'translateX(-50%)', zIndex: 9999, width: '340px' }}>
+                               
+                               <div className="d-flex justify-content-between align-items-center mb-3 pb-3 border-bottom border-light">
+                                 <button 
+                                    className="btn btn-light rounded-circle d-flex align-items-center justify-content-center text-secondary border-0" 
+                                    style={{ width: '38px', height: '38px' }} 
+                                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); setCalendarView(new Date(calendarView.getFullYear(), calendarView.getMonth() - 1, 1)); }}
+                                 >
+                                   <i className="bi bi-chevron-left"></i>
+                                 </button>
+                                 <span className="fw-bold fs-5 text-dark">
+                                   {meses[calendarView.getMonth()]} {calendarView.getFullYear()}
+                                 </span>
+                                 <button 
+                                    className="btn btn-light rounded-circle d-flex align-items-center justify-content-center text-secondary border-0" 
+                                    style={{ width: '38px', height: '38px' }} 
+                                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); setCalendarView(new Date(calendarView.getFullYear(), calendarView.getMonth() + 1, 1)); }}
+                                 >
+                                   <i className="bi bi-chevron-right"></i>
+                                 </button>
+                               </div>
+
+                               <div className="d-flex text-muted small fw-bold mb-2">
+                                 {diasSemana.map((d, i) => <div key={i} className="text-center" style={{ width: '14.28%' }}>{d}</div>)}
+                               </div>
+                               <div className="d-flex flex-wrap">
+                                 {renderCalendarDays()}
+                               </div>
+
+                             </div>
+                           )}
+
+                        </div>
+
+                      </div>
+
+                    </div>
+                  </div>
                 )}
 
                 {(modalAcao === 'editar' || modalAcao === 'novo') && (
@@ -576,33 +886,14 @@ export const Gabaritos = () => {
                 )}
 
                 {modalAcao === 'alteracao' && (
-                  <div className="row g-3">
-                    <div className="col-12">
-                      <div className="alert alert-warning border-warning small mb-3">
+                  <div className="row g-3 justify-content-center">
+                    <div className="col-md-10">
+                      <div className="alert alert-warning border-warning small mb-4">
                         <i className="bi bi-info-circle-fill me-2"></i>
-                        Ao salvar, este gabarito será movido para a aba de <strong>Alterações</strong> e seu status poderá voltar para Projeto.
+                        A manutenção criará um novo registro independente na tabela e retornará a etapa de trabalho para <strong>Projeto</strong>.
                       </div>
-                      <label className="text-muted small fw-bold mb-1">Descreva o Motivo da Manutenção/Melhoria</label>
-                      <textarea className="form-control shadow-none" rows={4} placeholder="Ex: Reforço da solda no pino base..." value={formData.motivo || ''} onChange={e => setFormData({...formData, motivo: e.target.value})}></textarea>
-                    </div>
-                  </div>
-                )}
-
-                {modalAcao === 'status' && (
-                  <div className="row g-3">
-                    <div className="col-md-7">
-                      <label className="text-muted small fw-bold mb-1">Novo Status</label>
-                      <select className="form-select shadow-none fw-medium" value={formData.status || ''} onChange={e => setFormData({...formData, status: e.target.value})}>
-                        <option value="Projeto">Projeto</option>
-                        <option value="Fabricação">Fabricação</option>
-                        <option value="Tryout">Tryout</option>
-                        <option value="Concluído">Concluído</option>
-                        <option value="Liberado">Liberado</option>
-                      </select>
-                    </div>
-                    <div className="col-md-5">
-                      <label className="text-muted small fw-bold mb-1">Data Efetiva</label>
-                      <input type="date" className="form-control shadow-none fw-medium text-muted" value={formData.data || ''} onChange={e => setFormData({...formData, data: e.target.value})} />
+                      <label className="text-muted small fw-bold mb-2">Descreva os detalhes e o motivo da manutenção/melhoria solicitada</label>
+                      <textarea className="form-control shadow-none border-light bg-white p-3 rounded-4 shadow-sm" rows={6} placeholder="Ex: Reforço da solda no pino base..." value={formData.motivo || ''} onChange={e => setFormData({...formData, motivo: e.target.value})}></textarea>
                     </div>
                   </div>
                 )}
@@ -664,13 +955,13 @@ export const Gabaritos = () => {
               </div>
 
               <div className="card-footer bg-white p-3 px-md-4 d-flex justify-content-end border-top flex-shrink-0">
-                {modalAcao === 'detalhes' || modalAcao === 'painel' ? (
+                {modalAcao === 'detalhes' || modalAcao === 'painel' || modalAcao === 'historico_alteracoes' ? (
                   <button className="btn btn-primary fw-bold px-4 shadow-sm" onClick={() => setModalAcao(null)}>Fechar Janela</button>
                 ) : (
                   <>
                     <button className="btn btn-light fw-bold text-muted me-2 border shadow-sm px-4" onClick={() => setModalAcao(null)}>Cancelar</button>
                     <button 
-                      className={`btn fw-bold px-4 shadow-sm ${modalAcao === 'novo' || modalAcao === 'editar' ? 'btn-primary' : modalAcao === 'alteracao' ? 'btn-warning text-dark' : 'btn-success'}`} 
+                      className={`btn fw-bold px-4 shadow-sm ${modalAcao === 'novo' || modalAcao === 'editar' ? 'btn-primary' : 'btn-success'}`} 
                       onClick={handleSalvarAcao}
                     >
                       {modalAcao === 'novo' ? 'Salvar Cadastro' : 'Confirmar Ação'}

@@ -32,14 +32,13 @@ const formatarData = (data) => {
 };
 
 // =========================================================
-// ROTA 1: ALIMENTA O DASHBOARD (Nova Lógica de Pendências)
+// ROTA 1: ALIMENTA O DASHBOARD
 // =========================================================
 app.get('/api/dashboard', async (req, res) => {
   try {
     const [gabaritos] = await db.query('SELECT * FROM gabaritos');
     const gabaritosComHistorico = async (lista) => {
       return await Promise.all(lista.map(async (gab) => {
-        // CORREÇÃO: Adicionado ORDER BY data_mudanca ASC para pegar a ordem cronológica exata
         const [hist] = await db.query('SELECT status, data_mudanca FROM gabarito_historico WHERE gabarito_id = ? ORDER BY data_mudanca ASC', [gab.id]);
         return {
           id: String(gab.id),
@@ -72,7 +71,6 @@ app.get('/api/dashboard', async (req, res) => {
 
     const todasITs = await itsComHistorico(its);
 
-    // CORREÇÃO: Envia os dados crus. O React agora cuida do filtro de pendências e concluídos.
     res.json({
       gabaritos: todosGabaritos,
       its: todasITs
@@ -90,15 +88,38 @@ app.get('/api/gabaritos', async (req, res) => {
     const [gabaritos] = await db.query('SELECT * FROM gabaritos ORDER BY data_criacao DESC');
     
     const listaCompleta = await Promise.all(gabaritos.map(async (gab) => {
-      const [hist] = await db.query('SELECT status, data_mudanca FROM gabarito_historico WHERE gabarito_id = ? ORDER BY data_mudanca DESC', [gab.id]);
+      // Busca o histórico do gabarito base
+      const [hist] = await db.query('SELECT status, data_mudanca FROM gabarito_historico WHERE gabarito_id = ? ORDER BY id DESC', [gab.id]);
+      
+      // MÁGICA: Adicionado o "status" no SELECT para puxar a etapa da alteração do banco!
+      const [alts] = await db.query('SELECT revisao, motivo, data_solicitacao, status FROM gabarito_alteracoes WHERE gabarito_id = ? ORDER BY id DESC', [gab.id]);
+      
       return {
         id: String(gab.id),
         referencia: gab.referencia,
         nome: gab.nome,
         conjunto: gab.conjunto,
-        refConjunto: gab.ref_conjunto,
-        data: formatarData(gab.data_criacao),
-        status: gab.status_atual,
+        ref_conjunto: gab.ref_conjunto, 
+        data_criacao: formatarData(gab.data_criacao), 
+        status_atual: gab.status_atual, 
+        tamanho: gab.tamanho,           
+        qtd: gab.qtd,                   
+        horas: gab.horas,               
+        mp_custo_transformacao: gab.mp_custo_transformacao, 
+        media_projeto_execucao: gab.media_projeto_execucao, 
+        valor_total: gab.valor_total,   
+        
+        revisao: alts.length > 0 ? alts[0].revisao : 'Rev 00',
+        motivo: alts.length > 0 ? alts[0].motivo : '',
+        
+        // Mapeando a array corretamente para o React ler
+        lista_alteracoes: alts.map(a => ({
+           revisao: a.revisao,
+           motivo: a.motivo,
+           data: formatarData(a.data_solicitacao),
+           status: a.status || 'Projeto' // <- Garantindo que o status seja enviado
+        })),
+        
         historico: hist.map(h => ({ status: h.status, data: formatarData(h.data_mudanca) }))
       };
     }));
@@ -114,30 +135,39 @@ app.get('/api/gabaritos', async (req, res) => {
 // ROTA 3: CADASTRAR NOVO GABARITO
 // =========================================================
 app.post('/api/gabaritos', async (req, res) => {
-  const { referencia, nome, conjunto, refConjunto, status } = req.body;
-  const dataHoje = new Date().toISOString().split('T')[0]; 
+  const { 
+    referencia, nome, conjunto, ref_conjunto, 
+    tamanho, qtd, horas, mp_custo_transformacao,
+    media_projeto_execucao, valor_total, status_atual, data_criacao
+  } = req.body;
 
   try {
     const [result] = await db.query(
-      'INSERT INTO gabaritos (referencia, nome, conjunto, ref_conjunto, data_criacao, status_atual) VALUES (?, ?, ?, ?, ?, ?)',
-      [referencia, nome, conjunto, refConjunto, dataHoje, status]
+      `INSERT INTO gabaritos (
+        referencia, nome, conjunto, ref_conjunto, 
+        data_criacao, status_atual, tamanho, qtd, 
+        mp_custo_transformacao, horas, media_projeto_execucao, valor_total
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [referencia, nome, conjunto, ref_conjunto, data_criacao, status_atual, tamanho, qtd, mp_custo_transformacao, horas, media_projeto_execucao, valor_total]
     );
-    const novoId = result.insertId;
-
+    
     await db.query(
       'INSERT INTO gabarito_historico (gabarito_id, status, data_mudanca) VALUES (?, ?, ?)',
-      [novoId, status, dataHoje]
+      [result.insertId, status_atual, data_criacao]
     );
 
-    res.status(201).json({ sucesso: true, id: novoId });
+    res.status(201).json({ sucesso: true, id: result.insertId });
   } catch (erro) {
     console.error("Erro ao cadastrar gabarito:", erro);
+    if (erro.code === 'ER_DUP_ENTRY') {
+      return res.status(400).json({ erro: "Já existe um gabarito com esta Referência." });
+    }
     res.status(500).json({ erro: "Erro ao salvar no banco." });
   }
 });
 
 // =========================================================
-// ROTA 4: INDICADORES (KPIs FILTRADOS)
+// ROTA 4: INDICADORES
 // =========================================================
 app.get('/api/indicadores', async (req, res) => {
   const { mes, tipo } = req.query; 
@@ -188,30 +218,105 @@ app.get('/api/indicadores', async (req, res) => {
 
     res.json({ kpis, lista });
   } catch (erro) {
-    console.error("Erro ao buscar indicadores:", erro);
     res.status(500).json({ erro: "Erro ao calcular indicadores." });
   }
 });
 
 // =========================================================
-// ROTA 5: ATUALIZAR STATUS DO GABARITO (COM DATA RETROATIVA)
+// ROTA 5: ATUALIZAR STATUS DO GABARITO (PEÇA BASE)
 // =========================================================
 app.put('/api/gabaritos/:id/status', async (req, res) => {
   const { id } = req.params;
-  const { novoStatus, dataMudanca } = req.body;
+  // MÁGICA: Ajustado para mapear exatamente o payload gerado pelo React
+  const { status_atual, data_criacao } = req.body; 
 
   try {
-    await db.query('UPDATE gabaritos SET status_atual = ? WHERE id = ?', [novoStatus, id]);
+    await db.query('UPDATE gabaritos SET status_atual = ? WHERE id = ?', [status_atual, id]);
     
     await db.query(
       'INSERT INTO gabarito_historico (gabarito_id, status, data_mudanca) VALUES (?, ?, ?)',
-      [id, novoStatus, dataMudanca]
+      [id, status_atual, data_criacao]
     );
 
     res.json({ sucesso: true });
   } catch (erro) {
     console.error("Erro ao atualizar status:", erro);
     res.status(500).json({ erro: "Erro interno ao atualizar." });
+  }
+});
+
+// =========================================================
+// ROTA 6: EDITAR GABARITO
+// =========================================================
+app.put('/api/gabaritos/:id', async (req, res) => {
+  const { id } = req.params;
+  const { 
+    referencia, nome, conjunto, ref_conjunto, 
+    tamanho, qtd, horas, mp_custo_transformacao,
+    media_projeto_execucao, valor_total 
+  } = req.body;
+
+  try {
+    await db.query(
+      `UPDATE gabaritos SET 
+        referencia = ?, nome = ?, conjunto = ?, ref_conjunto = ?, 
+        tamanho = ?, qtd = ?, horas = ?, mp_custo_transformacao = ?, 
+        media_projeto_execucao = ?, valor_total = ?
+       WHERE id = ?`,
+      [referencia, nome, conjunto, ref_conjunto, tamanho, qtd, horas, mp_custo_transformacao, media_projeto_execucao, valor_total, id]
+    );
+    res.json({ sucesso: true });
+  } catch (erro) {
+    res.status(500).json({ erro: "Erro ao atualizar dados no banco." });
+  }
+});
+
+// =========================================================
+// ROTA 7: CRIAR SOLICITAÇÃO DE ALTERAÇÃO (INDEPENDENTE)
+// =========================================================
+app.put('/api/gabaritos/:id/alteracao', async (req, res) => {
+  const { id } = req.params;
+  const { motivo } = req.body;
+  const dataMudanca = new Date().toISOString().split('T')[0];
+
+  try {
+    const [qtdAlteracoes] = await db.query('SELECT COUNT(*) as total FROM gabarito_alteracoes WHERE gabarito_id = ?', [id]);
+    const proximaRev = qtdAlteracoes[0].total + 1;
+    const stringRevisao = `Rev ${String(proximaRev).padStart(2, '0')}`; 
+
+    // MÁGICA: Não mudamos mais o status na tabela "gabaritos".
+    // Apenas criamos o log na tabela paralela com status "Projeto".
+    await db.query(
+      'INSERT INTO gabarito_alteracoes (gabarito_id, revisao, motivo, data_solicitacao, status) VALUES (?, ?, ?, ?, ?)',
+      [id, stringRevisao, motivo, dataMudanca, 'Projeto']
+    );
+
+    res.json({ sucesso: true });
+  } catch (erro) {
+    res.status(500).json({ erro: "Erro ao solicitar alteração." });
+  }
+});
+
+// =========================================================
+// ROTA 8: ATUALIZAR ETAPA APENAS DA ALTERAÇÃO
+// =========================================================
+app.put('/api/gabaritos/:id/status-alteracao', async (req, res) => {
+  const { id } = req.params; 
+  const { status_atual } = req.body;
+
+  try {
+    // Procura qual é a alteração em andamento mais recente
+    const [lastAlt] = await db.query('SELECT id FROM gabarito_alteracoes WHERE gabarito_id = ? ORDER BY id DESC LIMIT 1', [id]);
+    
+    // Atualiza apenas a alteração encontrada, sem tocar no gabarito principal
+    if (lastAlt.length > 0) {
+      await db.query('UPDATE gabarito_alteracoes SET status = ? WHERE id = ?', [status_atual, lastAlt[0].id]);
+    }
+
+    res.json({ sucesso: true });
+  } catch (erro) {
+    console.error("Erro ao atualizar status da alteração:", erro);
+    res.status(500).json({ erro: "Erro ao atualizar dados no banco." });
   }
 });
 
