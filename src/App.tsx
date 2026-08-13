@@ -2,10 +2,12 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import 'bootstrap-icons/font/bootstrap-icons.css';
 
+
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './pages/Dashboard';
 import { Gabaritos } from './pages/Gabaritos';
 import { Indicadores } from './pages/Indicadores';
+import { Kanban } from './pages/Kanban';
 
 export default function App() {
   return (
@@ -24,6 +26,7 @@ export default function App() {
             <Route path="/instrucoes" element={<div className="p-5"><h3>Tela de Instruções (ITs)</h3><p>Em desenvolvimento...</p></div>} />
             <Route path="/cronoanalise" element={<div className="p-5"><h3>Tela de Cronoanálise</h3><p>Em desenvolvimento...</p></div>} />
             <Route path="/indicadores" element={<Indicadores />} />
+            <Route path="/kanban" element={<Kanban />} />
           </Routes>
         </div>
 

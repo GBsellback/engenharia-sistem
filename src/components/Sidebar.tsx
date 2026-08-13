@@ -72,6 +72,16 @@ export const Sidebar = () => {
             <i className="bi bi-stopwatch me-2"></i> Cronoanálise
           </NavLink>
         </li>
+        <li>
+          <NavLink
+            to="/kanban"
+            className={({ isActive }: { isActive: boolean }) =>
+              `nav-link text-white ${isActive ? "bg-primary fw-bold shadow-sm" : ""}`
+            }
+          >
+            <i className="bi bi-kanban me-2"></i> Kanban de Tarefas
+          </NavLink>
+        </li>
       </ul>
       <hr />
       <div className="d-flex align-items-center">
@@ -79,5 +89,6 @@ export const Sidebar = () => {
         <strong>Agross do Brasil</strong>
       </div>
     </div>
+
   );
 };
