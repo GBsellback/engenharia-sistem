@@ -395,6 +395,79 @@ app.delete('/api/gabaritos/:id', async (req, res) => {
 });
 
 // =========================================================
+// ROTAS DO KANBAN OPERACIONAL
+// =========================================================
+
+// 1. Listar todas as tarefas do Kanban
+app.get('/api/kanban', async (req, res) => {
+  try {
+    const [tasks] = await db.query('SELECT * FROM kanban_tasks');
+    // Como os arrays foram salvos como JSON, precisamos garantir o parse
+    const formattedTasks = tasks.map(t => ({
+      ...t,
+      approved: t.approved === 1,
+      assignees: typeof t.assignees === 'string' ? JSON.parse(t.assignees) : (t.assignees || []),
+      subtasks: typeof t.subtasks === 'string' ? JSON.parse(t.subtasks) : (t.subtasks || []),
+      comments: typeof t.comments === 'string' ? JSON.parse(t.comments) : (t.comments || []),
+      attachments: typeof t.attachments === 'string' ? JSON.parse(t.attachments) : (t.attachments || []),
+      // Ajuste de fuso horário da data
+      startDate: t.startDate ? new Date(t.startDate).toISOString().split('T')[0] : '',
+      dueDate: t.dueDate ? new Date(t.dueDate).toISOString().split('T')[0] : ''
+    }));
+    res.json(formattedTasks);
+  } catch (error) {
+    console.error("Erro ao buscar Kanban:", error);
+    res.status(500).json({ erro: "Erro ao buscar tarefas." });
+  }
+});
+
+// 2. Criar ou Importar uma nova tarefa
+app.post('/api/kanban', async (req, res) => {
+  const { id, title, description, columnId, priority, tag, area, assignees, startDate, dueDate, subtasks, comments, attachments, originId, approved } = req.body;
+  try {
+    await db.query(
+      `INSERT INTO kanban_tasks (id, title, description, columnId, priority, tag, area, assignees, startDate, dueDate, subtasks, comments, attachments, originId, approved) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, title, description, columnId, priority, tag, area, JSON.stringify(assignees), startDate, dueDate, JSON.stringify(subtasks), JSON.stringify(comments), JSON.stringify(attachments), originId, approved]
+    );
+    res.json({ sucesso: true });
+  } catch (error) {
+    console.error("Erro ao criar tarefa:", error);
+    res.status(500).json({ erro: "Erro ao salvar tarefa." });
+  }
+});
+
+// 3. Atualizar uma tarefa existente (Drag & Drop, Edição no Modal, etc)
+app.put('/api/kanban/:id', async (req, res) => {
+  const { id } = req.params;
+  const { title, description, columnId, priority, tag, area, assignees, startDate, dueDate, subtasks, comments, attachments, approved } = req.body;
+  try {
+    await db.query(
+      `UPDATE kanban_tasks SET 
+        title = ?, description = ?, columnId = ?, priority = ?, tag = ?, area = ?, 
+        assignees = ?, startDate = ?, dueDate = ?, subtasks = ?, comments = ?, attachments = ?, approved = ?
+       WHERE id = ?`,
+      [title, description, columnId, priority, tag, area, JSON.stringify(assignees), startDate, dueDate, JSON.stringify(subtasks), JSON.stringify(comments), JSON.stringify(attachments), approved, id]
+    );
+    res.json({ sucesso: true });
+  } catch (error) {
+    console.error("Erro ao atualizar tarefa:", error);
+    res.status(500).json({ erro: "Erro ao atualizar tarefa." });
+  }
+});
+
+// 4. Excluir uma tarefa
+app.delete('/api/kanban/:id', async (req, res) => {
+  try {
+    await db.query('DELETE FROM kanban_tasks WHERE id = ?', [req.params.id]);
+    res.json({ sucesso: true });
+  } catch (error) {
+    console.error("Erro ao deletar tarefa:", error);
+    res.status(500).json({ erro: "Erro ao deletar tarefa." });
+  }
+});
+
+// =========================================================
 // LIGANDO O SERVIDOR 
 // =========================================================
 const PORT = 3000;
