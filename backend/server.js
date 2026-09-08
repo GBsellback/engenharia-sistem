@@ -2,9 +2,71 @@ const express = require('express');
 const cors = require('cors');
 const db = require('./config/db');
 
+const multer = require('multer');
+const path = require('path');
+const fs = require('fs');
+
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+
+// =========================================================
+// CONFIGURAÇÃO DO SISTEMA DE UPLOAD (MULTER)
+// =========================================================
+// Garante que a pasta de uploads exista
+const uploadDir = path.join(__dirname, 'uploads');
+if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir);
+}
+
+// Configura o armazenamento do Multer
+const storage = multer.diskStorage({
+    destination: function (req, file, cb) {
+        cb(null, uploadDir); 
+    },
+    filename: function (req, file, cb) {
+        const safeName = file.originalname.replace(/[^a-zA-Z0-9.-]/g, "_");
+        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+        cb(null, uniqueSuffix + '-' + safeName);
+    }
+});
+
+const upload = multer({ storage: storage });
+
+// Torna a pasta "uploads" pública para o React ler as URLs
+app.use('/uploads', express.static(uploadDir));
+
+// A Rota que o React chama
+app.post('/api/upload', upload.single('file'), (req, res) => {
+    if (!req.file) {
+        return res.status(400).json({ error: 'Nenhum arquivo recebido.' });
+    }
+    const fileUrl = `http://localhost:3000/uploads/${req.file.filename}`;
+    res.status(200).json({ url: fileUrl });
+});
+
+// 6. NOVA ROTA: DELETAR ARQUIVO FÍSICO DO SERVIDOR
+app.delete('/api/upload/:filename', (req, res) => {
+    const filename = req.params.filename;
+    // Monta o caminho exato de onde o arquivo está salvo no computador/servidor
+    const filePath = path.join(uploadDir, filename);
+
+    // Verifica se o arquivo existe fisicamente na pasta
+    if (fs.existsSync(filePath)) {
+        try {
+            fs.unlinkSync(filePath); // Exclui o arquivo definitivamente
+            res.status(200).json({ message: 'Arquivo deletado com sucesso do servidor.' });
+        } catch (error) {
+            console.error("Erro ao deletar arquivo:", error);
+            res.status(500).json({ error: 'Erro ao tentar excluir o arquivo físico.' });
+        }
+    } else {
+        // Se não achar o arquivo, não quebra o sistema, apenas avisa
+        res.status(404).json({ message: 'Arquivo não encontrado no servidor.' });
+    }
+});
+
 
 // =========================================================
 // 🚨 SISTEMA DE DIAGNÓSTICO
