@@ -24,10 +24,12 @@ export default function App() {
   // ==========================================
   // FUNÇÃO DE LOGIN (Conectada ao BD)
   // ==========================================
-  const handleLogin = async (e: React.FormEvent) => {
+const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setSystemMessage({ text: "", type: "" });
+
+    console.log("📤 Enviando requisição de login com:", loginData);
 
     try {
       const response = await fetch("http://localhost:3000/api/users/login", {
@@ -39,8 +41,10 @@ export default function App() {
       if (!response.ok) throw new Error("Credenciais inválidas.");
 
       const userData = await response.json();
-      setLoggedUser(userData); // Espera-se { id, name, initials, avatarUrl }
+      console.log("📥 Dados do usuário logado recebidos com sucesso:", userData);
+      setLoggedUser(userData); 
     } catch (error) {
+      console.error("⚠️ Falha no login do front-end");
       setSystemMessage({ text: "Usuário ou senha incorretos.", type: "danger" });
     } finally {
       setLoading(false);
@@ -108,14 +112,16 @@ export default function App() {
                   <label className="text-muted fw-bold small text-uppercase mb-2">Usuário</label>
                   <div className="position-relative">
                     <i className="bi bi-person position-absolute text-muted" style={{ top: '50%', left: '12px', transform: 'translateY(-50%)' }}></i>
-                    <input 
-                      type="text" 
-                      className="form-control ps-5 py-2 bg-light border-secondary border-opacity-25" 
-                      placeholder="Iniciais ou nome"
-                      value={loginData.user}
-                      onChange={(e) => setLoginData({...loginData, user: e.target.value})}
-                      required
-                    />
+<input 
+  type="text" 
+  autoComplete="off"
+  name="no-autofill-user"
+  className="form-control ps-5 py-2 bg-light border-secondary border-opacity-25" 
+  placeholder="Iniciais ou nome"
+  value={loginData.user}
+  onChange={(e) => setLoginData({...loginData, user: e.target.value})}
+  required
+/>
                   </div>
                 </div>
                 <div className="mb-4">

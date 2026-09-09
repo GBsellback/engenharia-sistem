@@ -1,5 +1,7 @@
+require('dotenv').config(); // Carrega o arquivo .env
 const express = require('express');
 const cors = require('cors');
+const bcrypt = require('bcrypt');
 const db = require('./config/db');
 
 const multer = require('multer');
@@ -526,6 +528,109 @@ app.delete('/api/kanban/:id', async (req, res) => {
   } catch (error) {
     console.error("Erro ao deletar tarefa:", error);
     res.status(500).json({ erro: "Erro ao deletar tarefa." });
+  }
+});
+
+// ==========================================
+// 1. ROTA DE CADASTRO (O CADEADO)
+// ==========================================
+app.post('/api/users/register', async (req, res) => {
+  const { name, initials, pass, sectorCode } = req.body;
+
+  try {
+    // 1. A VALIDAÇÃO DA CHAVE MESTRE
+    if (sectorCode !== process.env.SECTOR_INVITE_KEY) {
+      return res.status(401).json({ error: "Chave de liberação do setor inválida." });
+    }
+
+    // 2. Validações básicas
+    if (!name || !initials || !pass) {
+      return res.status(400).json({ error: "Preencha todos os campos." });
+    }
+
+    // 3. Verifica se a inicial já existe no banco (para evitar duplicatas)
+    const [existingUser] = await db.query('SELECT id FROM users WHERE initials = ?', [initials]);
+    if (existingUser.length > 0) {
+      return res.status(409).json({ error: "Estas iniciais já estão cadastradas." });
+    }
+
+    // 4. Criptografa a senha (NUNCA salvar em texto puro)
+    const saltRounds = 10;
+    const passwordHash = await bcrypt.hash(pass, saltRounds);
+
+    // 5. Gera o Avatar dinâmico e um ID único
+    const userId = Date.now().toString();
+    const avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(name)}&background=1e293b&color=fff`;
+
+    // 6. Salva no Banco de Dados
+    const sql = `INSERT INTO users (id, name, initials, avatarUrl, password_hash) VALUES (?, ?, ?, ?, ?)`;
+    await db.query(sql, [userId, name, initials.toUpperCase(), avatarUrl, passwordHash]);
+
+    res.status(201).json({ message: "Usuário criado com sucesso!" });
+
+  } catch (error) {
+    console.error("Erro no registro:", error);
+    res.status(500).json({ error: "Erro interno no servidor." });
+  }
+});
+
+// ==========================================
+// 2. ROTA DE LOGIN
+// ==========================================
+app.post('/api/users/login', async (req, res) => {
+  const { user, pass } = req.body;
+
+  console.log("🔍 Tentativa de login recebida para o usuário:", user);
+
+  if (!user || !pass || !user.trim() || !pass.trim()) {
+    return res.status(400).json({ error: "Informe o usuário e a senha." });
+  }
+
+  try {
+    const userInput = user.trim();
+
+    // ADICIONADO LIMIT 1 PARA GARANTIR APENAS UM RESULTADO EXATO
+    const [rows] = await db.query(
+      `SELECT * FROM users WHERE initials = ? OR name = ? LIMIT 1`, 
+      [userInput.toUpperCase(), userInput]
+    );
+
+    if (rows.length === 0) {
+      console.log("❌ Usuário não encontrado no banco:", userInput);
+      return res.status(401).json({ error: "Usuário não encontrado." });
+    }
+
+    const userData = rows[0];
+    console.log("👤 Usuário encontrado no banco:", userData.name);
+
+    const isPasswordValid = await bcrypt.compare(pass, userData.password_hash);
+    if (!isPasswordValid) {
+      console.log("❌ Senha incorreta para o usuário:", userData.name);
+      return res.status(401).json({ error: "Senha incorreta." });
+    }
+
+    console.log("✅ Login autenticado com sucesso para:", userData.name);
+    res.status(200).json({
+      id: userData.id,
+      name: userData.name,
+      initials: userData.initials,
+      avatarUrl: userData.avatarUrl
+    });
+
+  } catch (error) {
+    console.error("❌ Erro crítico no login:", error);
+    res.status(500).json({ error: "Erro interno no servidor." });
+  }
+});
+
+// ROTA PARA LISTAR TODOS OS USUÁRIOS (UTILIZADA NO KANBAN)
+app.get('/api/users', async (req, res) => {
+  try {
+    const [users] = await db.query('SELECT id, name, initials, avatarUrl FROM users');
+    res.json(users);
+  } catch (error) {
+    console.error("Erro ao buscar usuários:", error);
+    res.status(500).json({ error: "Erro ao buscar usuários do sistema." });
   }
 });
 
