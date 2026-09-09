@@ -91,7 +91,7 @@ const handleLogin = async (e: React.FormEvent) => {
           
           <div className="p-4 text-center" style={{ backgroundColor: '#1e293b' }}>
             <h4 className="fw-bold text-white mb-0 d-flex align-items-center justify-content-center gap-2">
-              <i className="bi bi-box-seam text-primary"></i> Agross do Brasil
+              <i className="bi bi-box-seam text-primary"></i> Enterprise
             </h4>
             <div className="text-white opacity-75 small mt-1">Engenharia de Processos</div>
           </div>
@@ -224,13 +224,16 @@ const handleLogin = async (e: React.FormEvent) => {
     );
   }
 
-  // =======================================================
+ // =======================================================
   // SISTEMA LIBERADO: Renderiza as rotas e o Menu Lateral
   // =======================================================
   return (
     <BrowserRouter>
       <div className="d-flex" style={{ minHeight: '100vh' }}>
-        <Sidebar />
+        
+        {/* 👇 AQUI ESTÁ A CORREÇÃO: Passando o usuário logado para a Sidebar */}
+        <Sidebar loggedUser={loggedUser} />
+        
         <div className="flex-grow-1 bg-light" style={{ minHeight: '100vh', overflowY: 'auto' }}>
           <Routes>
             <Route path="/" element={<Dashboard />} />

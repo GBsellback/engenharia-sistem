@@ -245,7 +245,6 @@ const TaskModal = ({
   const [showHistoryModal, setShowHistoryModal] = useState(false);
 
   const historyEndRef = useRef<HTMLDivElement>(null);
-  // 1. Rola para o final instantaneamente assim que o modal abre
   useEffect(() => {
     if (chatEndRef.current) {
       chatEndRef.current.scrollIntoView({ behavior: "auto" });
@@ -265,33 +264,15 @@ const TaskModal = ({
     if (showHistoryModal && historyEndRef.current) {
       setTimeout(() => {
         historyEndRef.current?.scrollIntoView({ behavior: "auto" });
-      }, 10); // O delay de 10ms garante que o React terminou de desenhar o modal antes de rolar
+      }, 10);
     }
   }, [showHistoryModal, task.comments.length]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const subtaskInputRef = useRef<HTMLInputElement>(null);
 
-  // --- INÍCIO DO MOTOR DO DIÁRIO DE BORDO ---
   const chatEndRef = useRef<HTMLDivElement>(null);
   const prevCommentsLength = useRef(task.comments.length);
-
-  // 1. Rola para o final instantaneamente assim que o modal abre
-  useEffect(() => {
-    if (chatEndRef.current) {
-      chatEndRef.current.scrollIntoView({ behavior: "auto" });
-    }
-  }, []);
-
-  // 2. Rola suavemente para o final apenas quando uma nova mensagem/log for adicionado
-  useEffect(() => {
-    if (task.comments.length > prevCommentsLength.current) {
-      if (chatEndRef.current) {
-        chatEndRef.current.scrollIntoView({ behavior: "smooth" });
-      }
-    }
-    prevCommentsLength.current = task.comments.length;
-  }, [task.comments]);
 
   const logActivity = (actionText: string): Comment => ({
     id: String(Date.now() + Math.random()),
@@ -301,7 +282,6 @@ const TaskModal = ({
     time: obterHoraAtual(),
     isSystem: true
   });
-  // --- FIM DO MOTOR ---
 
   const handleDuplicateSubtask = (sub: Subtask) => {
     const duplicated: Subtask = {
@@ -321,7 +301,6 @@ const TaskModal = ({
 
   const [localDesc, setLocalDesc] = useState(task.description);
 
-  // Garante que se você abrir OUTRA tarefa, o texto atualiza corretamente
   useEffect(() => {
     setLocalDesc(task.description);
   }, [task.id, task.description]);
@@ -482,7 +461,6 @@ const TaskModal = ({
     const attToRemove = task.attachments.find((a) => a.id === attId);
     const updatedAttachments = task.attachments.filter((a) => a.id !== attId);
 
-    // Varre a linha do tempo (Activity) e "desativa" o card do arquivo que foi apagado
     const updatedComments = task.comments.map(c => {
       if (c.attachedFile?.id === attId) {
         return { ...c, attachedFile: undefined, text: `anexou um documento (Arquivo Excluído 🗑️)` };
@@ -574,7 +552,7 @@ const TaskModal = ({
     e.preventDefault();
     if (!newComment.trim()) return;
     const comment: Comment = {
-      id: String(Date.now()), user: loggedUser.name, avatar: loggedUser.avatarUrl, // 👈 Usa o usuário logado real
+      id: String(Date.now()), user: loggedUser.name, avatar: loggedUser.avatarUrl,
       text: newComment, time: obterHoraAtual(), isSystem: false
     };
     onUpdate({ ...task, comments: [...task.comments, comment] });
@@ -582,15 +560,15 @@ const TaskModal = ({
   };
 
   const toggleReaction = (commentId: string) => {
-    const currentUser = loggedUser.name; // Usuário logado
+    const currentUser = loggedUser.name;
     onUpdate({
       ...task,
       comments: task.comments.map(c => {
         if (c.id === commentId) {
           const hasReacted = c.reactions?.includes(currentUser);
           const newReactions = hasReacted
-            ? c.reactions?.filter(r => r !== currentUser) // Remove o visto
-            : [...(c.reactions || []), currentUser];      // Adiciona o visto
+            ? c.reactions?.filter(r => r !== currentUser)
+            : [...(c.reactions || []), currentUser];
           return { ...c, reactions: newReactions };
         }
         return c;
@@ -615,28 +593,22 @@ const TaskModal = ({
     }
   };
 
-
   const handleViewAttachment = (att: Attachment) => {
     if (att.url) {
-      onViewAttachment(att); // Chama o visualizador da tela principal
+      onViewAttachment(att);
     } else {
       showToast("Erro", "Este arquivo antigo não possui dados. Anexe-o novamente.", "danger");
     }
   };
 
-  //--------------------------------------------------------------------------
-
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // 1. Prepara o arquivo como um pacote de formulário físico
     const formData = new FormData();
     formData.append("file", file);
 
     try {
-      // 2. Envia para uma rota exclusiva de upload no seu Backend
-      // Nota: Não defina o 'Content-Type' manualmente aqui. O fetch faz isso sozinho com FormData.
       const response = await fetch("http://localhost:3000/api/upload", {
         method: "POST",
         body: formData,
@@ -644,11 +616,8 @@ const TaskModal = ({
 
       if (!response.ok) throw new Error("Erro no servidor ao salvar arquivo");
 
-      // 3. O Backend deve devolver a URL final de onde ele salvou o arquivo
       const data = await response.json();
-      // Exemplo esperado de retorno do backend: { url: "http://localhost:3000/uploads/desenho_tecnico.pdf" }
 
-      // 4. Cria o anexo com a URL real
       const newAtt: Attachment = {
         id: String(Date.now()),
         name: file.name,
@@ -656,18 +625,6 @@ const TaskModal = ({
         url: data.url,
       };
 
-
-      const sysLog: Comment = {
-        id: String(Date.now() + Math.random()),
-        user: loggedUser.name,
-        avatar: loggedUser.avatarUrl,
-        text: `anexou um documento`,
-        time: obterHoraAtual(),
-        isSystem: true,
-        attachedFile: newAtt
-      };
-
-      // Ao chamar onUpdate, o React já dispara o PUT atualizando a tarefa no banco de dados
       onUpdate({
         ...task,
         attachments: [...task.attachments, newAtt],
@@ -689,19 +646,6 @@ const TaskModal = ({
     const col = columns.find((c) => c.id === colId);
     if (!col) return { title: "Desconhecido", bg: "#e2e8f0", color: "#64748b" };
     return { title: col.title, bg: col.color, color: "#fff" };
-  };
-
-  const getPriorityIconColor = (prio: string) => {
-    switch (prio) {
-      case "Urgente":
-        return "#ef4444";
-      case "Alta":
-        return "#f59e0b";
-      case "Média":
-        return "#0ea5e9";
-      default:
-        return "#94a3b8";
-    }
   };
 
   return (
@@ -742,7 +686,6 @@ const TaskModal = ({
           box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
         }
         .reaction-container:hover .reaction-tooltip { visibility: visible; opacity: 1; bottom: 115%; }
-        /* Setinha do Tooltip */
         .reaction-tooltip::after {
           content: ""; position: absolute; top: 100%; right: 15px;
           border-width: 5px; border-style: solid;
@@ -760,13 +703,11 @@ const TaskModal = ({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* PAINEL PRINCIPAL (ESQUERDA 65%) */}
         <div
           className="d-flex flex-column position-relative border-end bg-white"
           style={{ flex: "65", overflowY: "auto" }}
           onScroll={handleScroll}
         >
-          {/* STICKY HEADER */}
           <div
             className={`position-sticky top-0 bg-white border-bottom shadow-sm px-4 py-2 d-flex justify-content-between align-items-center transition-all`}
             style={{
@@ -846,8 +787,7 @@ const TaskModal = ({
                     className="text-muted fw-bold small text-uppercase"
                     style={{ width: "130px", fontSize: "0.75rem" }}
                   >
-                    <i className="bi bi-circle-half me-2 text-secondary"></i>{" "}
-                    Status
+                    <i className="bi bi-circle-half me-2 text-secondary"></i> Status
                   </div>
                   <SmartPopover
                     isOpen={dropdownStatus}
@@ -899,8 +839,7 @@ const TaskModal = ({
                     className="text-muted fw-bold small text-uppercase"
                     style={{ width: "130px", fontSize: "0.75rem" }}
                   >
-                    <i className="bi bi-people-fill me-2 text-secondary"></i>{" "}
-                    Responsáveis
+                    <i className="bi bi-people-fill me-2 text-secondary"></i> Responsáveis
                   </div>
                   <SmartPopover
                     isOpen={dropdownAssignee}
@@ -985,8 +924,7 @@ const TaskModal = ({
                     className="text-muted fw-bold small text-uppercase"
                     style={{ width: "130px", fontSize: "0.75rem" }}
                   >
-                    <i className="bi bi-calendar-event me-2 text-secondary"></i>{" "}
-                    Prazos
+                    <i className="bi bi-calendar-event me-2 text-secondary"></i> Prazos
                   </div>
                   <div className="d-flex align-items-center gap-2 bg-light rounded-pill px-3 py-1 border border-secondary border-opacity-10">
                     <SmartPopover
@@ -1000,7 +938,6 @@ const TaskModal = ({
                             setOpenStartDatePicker(!openStartDatePicker);
                             setOpenDueDatePicker(false);
                           }}
-                          title="Data de Início"
                         >
                           {formatarDataVisual(task.startDate)}
                         </div>
@@ -1020,7 +957,6 @@ const TaskModal = ({
                             setOpenDueDatePicker(!openDueDatePicker);
                             setOpenStartDatePicker(false);
                           }}
-                          title="Data de Vencimento"
                         >
                           {formatarDataVisual(task.dueDate)}
                         </div>
@@ -1036,8 +972,7 @@ const TaskModal = ({
                     className="text-muted fw-bold small text-uppercase"
                     style={{ width: "130px", fontSize: "0.75rem" }}
                   >
-                    <i className="bi bi-flag-fill me-2 text-secondary"></i>{" "}
-                    Prioridade
+                    <i className="bi bi-flag-fill me-2 text-secondary"></i> Prioridade
                   </div>
                   <SmartPopover
                     isOpen={dropdownPriority}
@@ -1103,8 +1038,7 @@ const TaskModal = ({
                     className="text-muted fw-bold small text-uppercase"
                     style={{ width: "130px", fontSize: "0.75rem" }}
                   >
-                    <i className="bi bi-tags-fill me-2 text-secondary"></i>{" "}
-                    Etiqueta
+                    <i className="bi bi-tags-fill me-2 text-secondary"></i> Etiqueta
                   </div>
                   <SmartPopover
                     isOpen={dropdownTag}
@@ -1120,9 +1054,7 @@ const TaskModal = ({
                             {task.tag}
                           </span>
                         ) : (
-                          <span className="text-muted small">
-                            Adicionar tag...
-                          </span>
+                          <span className="text-muted small">Adicionar tag...</span>
                         )}
                       </div>
                     }
@@ -1160,8 +1092,7 @@ const TaskModal = ({
                 className="text-muted fw-bold small text-uppercase mb-2 ms-1 d-block"
                 style={{ fontSize: "0.75rem" }}
               >
-                <i className="bi bi-justify-left me-2 text-primary"></i>{" "}
-                Descrição detalhada
+                <i className="bi bi-justify-left me-2 text-primary"></i> Descrição detalhada
               </label>
 
               <textarea
@@ -1178,18 +1109,15 @@ const TaskModal = ({
                     });
                   }
                 }}
-                placeholder="Qual o escopo desta tarefa? Descreva os detalhes, referências ou o motivo da execução..."
+                placeholder="Qual o escopo desta tarefa? Descreva os detalhes..."
               />
             </div>
 
-            {/* CHECKLIST */}
             <div className="mb-4 bg-white border border-secondary border-opacity-10 rounded-4 p-3 p-md-4 shadow-sm">
               <div className="d-flex justify-content-between align-items-center mb-3">
                 <div className="d-flex align-items-center">
                   <i className="bi bi-ui-checks me-2 text-primary fs-5"></i>
-                  <h6 className="fw-bold text-dark mb-0">
-                    Checklist de Execução
-                  </h6>
+                  <h6 className="fw-bold text-dark mb-0">Checklist de Execução</h6>
                   <span className="badge bg-light text-muted border ms-2">
                     {task.subtasks.length} itens
                   </span>
@@ -1207,9 +1135,7 @@ const TaskModal = ({
                       style={{ width: `${progressPercent}%` }}
                     ></div>
                   </div>
-                  <span className="text-muted fw-bold small">
-                    {progressPercent}%
-                  </span>
+                  <span className="text-muted fw-bold small">{progressPercent}%</span>
                 </div>
               )}
 
@@ -1244,7 +1170,6 @@ const TaskModal = ({
                         onChange={(e) =>
                           handleUpdateSubtask(sub.id, { title: e.target.value })
                         }
-                        placeholder="Descreva a subtarefa..."
                       />
                     </div>
 
@@ -1278,9 +1203,7 @@ const TaskModal = ({
                           className="bg-white border rounded-3 shadow-lg py-2"
                           style={{ minWidth: "180px" }}
                         >
-                          <h6 className="px-3 text-muted small fw-bold mb-2">
-                            Atribuir a
-                          </h6>
+                          <h6 className="px-3 text-muted small fw-bold mb-2">Atribuir a</h6>
                           {allUsers.map((u) => (
                             <div
                               key={u.id}
@@ -1292,10 +1215,7 @@ const TaskModal = ({
                             >
                               <div
                                 className="avatar-overlap position-relative ms-0 me-2"
-                                style={{
-                                  backgroundColor: "#1e293b",
-                                  border: "none",
-                                }}
+                                style={{ backgroundColor: "#1e293b", border: "none" }}
                               >
                                 {u.initials}
                               </div>
@@ -1364,7 +1284,6 @@ const TaskModal = ({
                       </SmartPopover>
                     </div>
 
-                    {/* Botões de Ação (Duplicar e Excluir) */}
                     <div
                       style={{ width: "70px" }}
                       className="d-flex justify-content-center align-items-center gap-1"
@@ -1391,7 +1310,6 @@ const TaskModal = ({
                   </div>
                 ))}
 
-                {/* LINHA DE CRIAÇÃO RÁPIDA COM RESPONSÁVEL E PRIORIDADE */}
                 <div className="d-flex align-items-center py-2 px-2 bg-light rounded-3 border border-secondary border-opacity-10 mt-2 gap-2">
                   <div style={{ flex: "1" }} className="d-flex align-items-center gap-2">
                     <i className="bi bi-plus text-primary fs-5 ms-1"></i>
@@ -1410,7 +1328,6 @@ const TaskModal = ({
                     />
                   </div>
 
-                  {/* Seletor de Responsável */}
                   <div style={{ width: "130px" }} className="d-flex justify-content-center">
                     <SmartPopover
                       isOpen={openNewSubAssigneePop}
@@ -1419,7 +1336,6 @@ const TaskModal = ({
                         <div
                           onClick={() => setOpenNewSubAssigneePop(!openNewSubAssigneePop)}
                           className="cursor-pointer p-1 rounded hover-bg-light transition-all d-flex align-items-center justify-content-center"
-                          title="Definir responsável"
                         >
                           {newSubtaskAssignee ? (
                             <div
@@ -1470,7 +1386,6 @@ const TaskModal = ({
                     </SmartPopover>
                   </div>
 
-                  {/* Seletor de Prioridade */}
                   <div style={{ width: "110px" }} className="d-flex justify-content-center">
                     <SmartPopover
                       isOpen={openNewSubPriorityPop}
@@ -1479,7 +1394,6 @@ const TaskModal = ({
                         <div
                           onClick={() => setOpenNewSubPriorityPop(!openNewSubPriorityPop)}
                           className="cursor-pointer p-1 rounded hover-bg-light transition-all d-flex align-items-center justify-content-center"
-                          title="Definir prioridade"
                         >
                           {newSubtaskPriority && newSubtaskPriority !== "Baixa" ? (
                             <i
@@ -1510,14 +1424,12 @@ const TaskModal = ({
                     </SmartPopover>
                   </div>
 
-                  {/* Botão de Adicionar */}
                   <div style={{ width: "40px" }} className="d-flex justify-content-center">
                     <button
                       type="button"
                       className="btn btn-sm btn-primary rounded-circle d-flex align-items-center justify-content-center shadow-sm p-0"
                       style={{ width: "26px", height: "26px" }}
                       onClick={handleCreateSubtask}
-                      title="Adicionar item"
                     >
                       <i className="bi bi-check-lg" style={{ fontSize: "0.85rem" }}></i>
                     </button>
@@ -1569,7 +1481,6 @@ const TaskModal = ({
               </div>
             </div>
 
-            {/* ANEXOS */}
             <div className="bg-white border border-secondary border-opacity-10 rounded-4 p-3 p-md-4 shadow-sm mb-4">
               <div className="d-flex justify-content-between align-items-center mb-3">
                 <div className="d-flex align-items-center">
@@ -1599,16 +1510,13 @@ const TaskModal = ({
                   </span>
                 </div>
               ) : (
-
                 <div className="row g-3">
                   {task.attachments.map((att) => {
-                    // 1. A Mágica de Identificação (Igual fizemos no popover)
                     const isImg = /\.(jpg|jpeg|png|gif|webp)$/i.test(att.name);
                     const isPdf = /\.(pdf)$/i.test(att.name);
                     const isExcel = /\.(xls|xlsx|csv)$/i.test(att.name);
                     const isWord = /\.(doc|docx)$/i.test(att.name);
 
-                    // 2. Define cores e ícones baseados no tipo do arquivo
                     let iconClass = "bi-file-earmark-fill text-secondary";
                     let bgClass = "bg-secondary";
                     if (isPdf) { iconClass = "bi-file-earmark-pdf-fill text-danger"; bgClass = "bg-danger"; }
@@ -1622,7 +1530,6 @@ const TaskModal = ({
                           className="bg-light border rounded-3 p-3 d-flex align-items-center shadow-sm position-relative group transition-all hover-bg-white cursor-pointer hover-border-secondary"
                           onClick={() => handleViewAttachment(att)}
                         >
-                          {/* 3. Renderiza a Miniatura se for foto, ou o Ícone se for documento */}
                           {isImg && att.url ? (
                             <div
                               className="rounded-3 border border-secondary border-opacity-25 overflow-hidden flex-shrink-0 shadow-sm me-3"
@@ -1639,7 +1546,6 @@ const TaskModal = ({
                             </div>
                           )}
 
-                          {/* 4. Textos e Botão de Excluir */}
                           <div className="overflow-hidden flex-grow-1 pe-4">
                             <div
                               className="fw-bold text-dark text-truncate"
@@ -1666,7 +1572,6 @@ const TaskModal = ({
                               opacity: 0.9,
                             }}
                             onClick={(e) => handleRemoveAttachment(att.id, e)}
-                            title="Excluir arquivo"
                           >
                             <i className="bi bi-x"></i>
                           </button>
@@ -1680,15 +1585,11 @@ const TaskModal = ({
           </div>
         </div>
 
-        {/* COLUNA DIREITA (COMENTÁRIOS E BOTÃO DE HISTÓRICO) */}
         <div
           className="bg-light d-flex flex-column"
           style={{ flex: "35", minWidth: "320px", borderLeft: "1px solid #e2e8f0" }}
         >
-          {/* CABEÇALHO TOTALMENTE REFORMULADO E VISÍVEL */}
           <div className="px-4 py-3 flex-shrink-0 border-bottom bg-white shadow-sm z-1">
-
-            {/* BOTÃO GIGANTE E CONVIDATIVO PARA O HISTÓRICO */}
             <button
               className="btn w-100 d-flex justify-content-between align-items-center shadow-sm transition-all mb-4"
               style={{
@@ -1699,14 +1600,6 @@ const TaskModal = ({
                 cursor: "pointer"
               }}
               onClick={() => setShowHistoryModal(true)}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.borderColor = '#3b82f6';
-                e.currentTarget.style.backgroundColor = '#f1f5f9';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.borderColor = '#cbd5e1';
-                e.currentTarget.style.backgroundColor = '#f8fafc';
-              }}
             >
               <div className="d-flex align-items-center gap-3 text-dark fw-bold">
                 <div className="bg-primary bg-opacity-10 text-primary rounded-circle d-flex align-items-center justify-content-center shadow-sm" style={{ width: "38px", height: "38px" }}>
@@ -1727,7 +1620,6 @@ const TaskModal = ({
               </div>
             </button>
 
-            {/* Título da seção de Comentários */}
             <div className="d-flex justify-content-between align-items-center px-1">
               <span className="fw-bold text-dark d-flex align-items-center gap-2" style={{ fontSize: "0.95rem" }}>
                 <i className="bi bi-chat-dots-fill text-primary"></i> Comentários da Equipe
@@ -1740,15 +1632,12 @@ const TaskModal = ({
 
           <div className="flex-grow-1 p-4 custom-scroll position-relative" style={{ overflowY: "auto", backgroundColor: "#f8fafc" }}>
             <div className="activity-feed d-flex flex-column gap-3 position-relative z-1 pb-3">
-
-              {/* Se não houver comentários humanos */}
               {task.comments.filter(c => !c.isSystem).length === 0 ? (
                 <div className="text-center text-muted py-5 opacity-50 mt-4">
                   <i className="bi bi-chat-dots fs-1 d-block mb-2"></i>
                   <span className="small fw-bold">Nenhum comentário ainda.</span>
                 </div>
               ) : (
-                /* MAPEAMENTO APENAS DOS COMENTÁRIOS HUMANOS (Mantém todo o seu Visto intacto) */
                 task.comments.filter(c => !c.isSystem).map((c) => (
                   <div key={c.id} className="d-flex align-items-start mt-2 group pe-2">
                     <img
@@ -1767,12 +1656,10 @@ const TaskModal = ({
                         </span>
                       </div>
 
-                      {/* Balão de Mensagem */}
                       <div className="bg-white border border-primary border-opacity-25 rounded-4 p-3 text-dark shadow-sm position-relative" style={{ fontSize: '0.9rem', lineHeight: '1.4', borderTopLeftRadius: 0 }}>
                         {c.text}
                       </div>
 
-                      {/* BOTÃO DE REAÇÃO / VISTO */}
                       <div className="d-flex justify-content-end mt-2">
                         <div className="reaction-container">
                           <button
@@ -1784,7 +1671,6 @@ const TaskModal = ({
                             {c.reactions && c.reactions.length > 0 ? `Visto por ${c.reactions.length}` : 'Marcar como visto'}
                           </button>
 
-                          {/* O Balão Flutuante (Tooltip) que aparece no Hover */}
                           {c.reactions && c.reactions.length > 0 && (
                             <div className="reaction-tooltip text-start">
                               <div className="fw-bold text-white mb-2" style={{ fontSize: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '4px' }}>
@@ -1805,12 +1691,10 @@ const TaskModal = ({
                   </div>
                 ))
               )}
-
               <div ref={chatEndRef} />
             </div>
           </div>
 
-          {/* INPUT COMENTÁRIOS E ANEXOS */}
           <div className="p-3 bg-white border-top flex-shrink-0 z-3">
             <div className="border border-secondary border-opacity-25 rounded-3 p-2 shadow-sm focus-within-border-primary transition-all bg-light">
               <textarea
@@ -1818,18 +1702,16 @@ const TaskModal = ({
                 placeholder="Escreva um comentário ou instrução..."
                 value={newComment}
                 onChange={(e) => {
-                  // Lógica para a caixa crescer automaticamente
                   e.target.style.height = "auto";
                   e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px";
                   setNewComment(e.target.value);
                 }}
                 onKeyDown={(e) => {
-                  // Lógica do Enter para enviar (e Shift+Enter para pular linha)
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     if (newComment.trim()) {
                       addComment(e as any);
-                      e.currentTarget.style.height = "auto"; // Murcha a caixa de volta
+                      e.currentTarget.style.height = "auto";
                     }
                   }
                 }}
@@ -1838,20 +1720,18 @@ const TaskModal = ({
 
               <div className="d-flex justify-content-between align-items-center mt-2 px-1">
                 <div className="d-flex gap-2 align-items-center">
-                  {/* Botão de Anexo (+) conectado ao input de arquivo oculto */}
                   <button
                     type="button"
                     className="btn btn-sm btn-white border rounded-circle p-0 d-flex align-items-center justify-content-center text-secondary shadow-sm hover-text-primary hover-border-primary transition-all bg-white"
                     style={{ width: "28px", height: "28px" }}
                     onClick={(e) => {
                       e.preventDefault();
-                      fileInputRef.current?.click(); // 👈 Isso abre o selecionador de arquivos!
+                      fileInputRef.current?.click();
                     }}
                     title="Anexar arquivo rápido"
                   >
                     <i className="bi bi-plus-lg fs-6"></i>
                   </button>
-
                 </div>
 
                 <div className="d-flex gap-2 align-items-center text-muted small">
@@ -1862,12 +1742,11 @@ const TaskModal = ({
                     onClick={(e) => {
                       if (newComment.trim()) {
                         addComment(e as any);
-                        // Reset manual da caixa ao clicar no botão
                         const ta = e.currentTarget.closest('.bg-light')?.querySelector('textarea');
                         if (ta) ta.style.height = 'auto';
                       }
                     }}
-                    disabled={!newComment.trim()} // Bloqueia clique se estiver vazio
+                    disabled={!newComment.trim()}
                   >
                     <i className="bi bi-send-fill"></i> Enviar
                   </button>
@@ -1878,14 +1757,13 @@ const TaskModal = ({
         </div>
       </div>
 
-      {/* MODAL DE HISTÓRICO DE ATIVIDADES (SOBREPOSIÇÃO COM BLUR) */}
       {showHistoryModal && (
         <div
           style={{
             position: "fixed",
             inset: 0,
             backgroundColor: "rgba(15, 23, 42, 0.6)",
-            zIndex: 1100, // Acima de tudo no modal principal
+            zIndex: 1100,
             display: "flex",
             justifyContent: "center",
             alignItems: "center",
@@ -1898,7 +1776,6 @@ const TaskModal = ({
             style={{ width: "90%", maxWidth: "550px", height: "80vh", animation: "slideDownControl 0.2s ease-out" }}
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Cabeçalho do Histórico */}
             <div className="bg-white px-4 py-3 border-bottom d-flex justify-content-between align-items-center shadow-sm z-1">
               <h6 className="fw-bold text-dark mb-0 d-flex align-items-center gap-2">
                 <i className="bi bi-clock-history text-primary fs-5"></i> Histórico de Atividades
@@ -1906,12 +1783,10 @@ const TaskModal = ({
               <button className="btn-close" onClick={() => setShowHistoryModal(false)}></button>
             </div>
 
-            {/* Linha do Tempo */}
             <div className="p-4 flex-grow-1 custom-scroll position-relative" style={{ overflowY: "auto", backgroundColor: "#f8fafc" }}>
               <div className="position-absolute bg-secondary bg-opacity-25" style={{ left: '42px', top: '24px', bottom: '24px', width: '2px', zIndex: 0 }}></div>
 
               <div className="activity-feed d-flex flex-column gap-3 position-relative z-1 pb-3">
-                {/* Evento Inicial do Sistema */}
                 <div className="d-flex align-items-start group">
                   <div className="rounded-circle bg-white border border-secondary border-opacity-25 shadow-sm d-flex justify-content-center align-items-center flex-shrink-0" style={{ width: '32px', height: '32px', margin: '0 5px' }}>
                     <i className="bi bi-rocket-takeoff text-primary fs-6"></i>
@@ -1924,21 +1799,16 @@ const TaskModal = ({
                   </div>
                 </div>
 
-                {/* Somente Logs do Sistema */}
                 {task.comments.filter(c => c.isSystem).map(c => {
                   let sysIcon = "bi-arrow-right-short"; let sysColor = "text-secondary";
                   let contextBadge = null;
 
-                  // 1. LÓGICA DO SELO (Badge de Contexto)
-                  // Verifica se é uma subtarefa (pegando logs antigos que usavam "item" e os novos)
                   if (c.text.includes("subtarefa") || c.text.includes("item")) {
                     contextBadge = <span className="badge bg-light text-secondary border border-secondary border-opacity-25 rounded-pill me-2 shadow-sm" style={{ fontSize: '0.6rem' }}><i className="bi bi-ui-checks me-1"></i>Subtarefa</span>;
                   } else if (!c.text.includes("criou a tarefa operacional")) {
-                    // Tudo que não é subtarefa e não é a mensagem inicial de criação, é do Card Principal
                     contextBadge = <span className="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25 rounded-pill me-2 shadow-sm" style={{ fontSize: '0.6rem' }}><i className="bi bi-card-heading me-1"></i>Card Principal</span>;
                   }
 
-                  // 2. LÓGICA DE ÍCONES E CORES APRIMORADA
                   if (c.text.includes("concluíd")) { sysIcon = "bi-check2-circle"; sysColor = "text-success"; }
                   else if (c.text.includes("pendente")) { sysIcon = "bi-circle"; sysColor = "text-warning"; }
                   else if (c.text.includes("prioridade")) {
@@ -1953,9 +1823,9 @@ const TaskModal = ({
                   else if (c.text.includes("criou") || c.text.includes("duplicou") || c.text.includes("adicionou")) { sysIcon = "bi-plus-circle"; sysColor = "text-primary"; }
                   else if (c.text.includes("removeu")) {
                     if (c.text.includes("anexo") || c.text.includes("subtarefa") || c.text.includes("item")) {
-                      sysIcon = "bi-trash"; sysColor = "text-danger"; // Lixeira vermelha para exclusões físicas
+                      sysIcon = "bi-trash"; sysColor = "text-danger";
                     } else {
-                      sysIcon = "bi-person-dash"; sysColor = "text-warning"; // Bonequinho laranja para remoção de responsável
+                      sysIcon = "bi-person-dash"; sysColor = "text-warning";
                     }
                   }
                   else if (c.text.includes("atribuiu") || c.text.includes("assumiu")) { sysIcon = "bi-person-fill"; sysColor = "text-primary"; }
@@ -1968,13 +1838,9 @@ const TaskModal = ({
                       <div className="ms-3 pt-1 w-100">
                         <div className="bg-white px-3 py-2 border border-secondary border-opacity-10 rounded-3 shadow-sm" style={{ fontSize: '0.85rem', lineHeight: '1.2' }}>
                           <span className="fw-bold text-dark me-2">{c.user}</span>
-
-                          {/* 👇 Renderiza o selo visual de identificação! */}
                           {contextBadge}
-
                           <span className="text-secondary">{c.text}</span>
 
-                          {/* MINI-CARD DE ARQUIVO */}
                           {c.attachedFile && (
                             <div
                               className="mt-2 p-2 border border-secondary border-opacity-25 rounded-3 bg-light d-flex align-items-center gap-2 cursor-pointer hover-border-primary transition-all shadow-sm"
@@ -2020,6 +1886,15 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
   const [allUsers, setAllUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
+  // Estados para a Lista Aprimorada
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [quickFilter, setQuickFilter] = useState<'all' | 'mine' | 'overdue' | 'urgent'>('all');
+  const [sortField, setSortField] = useState<'title' | 'dueDate' | 'priority' | 'status'>('dueDate');
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
+  const [inlineStatusPopId, setInlineStatusPopId] = useState<string | null>(null);
+  const [inlinePrioPopId, setInlinePrioPopId] = useState<string | null>(null);
+  const [bulkStatusPopOpen, setBulkStatusPopOpen] = useState(false);
+  const [bulkPrioPopOpen, setBulkPrioPopOpen] = useState(false);
 
   useEffect(() => {
     Promise.all([
@@ -2028,7 +1903,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
     ])
       .then(([tasksData, usersData]) => {
         setTasks(tasksData);
-        // Se houver usuários no banco, usa eles. Caso contrário, garante que o usuário logado apareça
         const validUsers = usersData.length > 0 ? usersData : [loggedUser];
         setAllUsers(validUsers);
         setIsLoading(false);
@@ -2068,7 +1942,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
   const [showFilterDrop, setShowFilterDrop] = useState(false);
   const [showGroupDrop, setShowGroupDrop] = useState(false);
 
-  // ESTADOS DO NOVO CALENDÁRIO E USUÁRIO (NOVA DEMANDA)
   const [openNewTaskAssignee, setOpenNewTaskAssignee] = useState(false);
   const [openNewTaskDatePicker, setOpenNewTaskDatePicker] = useState(false);
   const [calendarViewNewTask, setCalendarViewNewTask] = useState(new Date());
@@ -2086,38 +1959,45 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
   const [contextMenu, setContextMenu] = useState<{ mouseX: number; mouseY: number; task: Task } | null>(null);
   const [taskToDelete, setTaskToDelete] = useState<Task | null>(null);
 
-  // ESTADOS DO ZOOM E ARRASTO (PAN) DE IMAGENS
+  // 1. Adicione o estado para controlar o modal de exclusão em massa
+  const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
+
+  // 2. Função que apenas abre o modal quando clica na lixeira
+  const handleBulkDeleteClick = () => {
+    setShowBulkDeleteConfirm(true);
+  };
+
+  // 3. Função que realmente deleta no banco quando o usuário clica em "Excluir Tudo" no modal
+  const confirmBulkDelete = async () => {
+    const idsToDelete = [...selectedTaskIds];
+    
+    // Atualiza a tela primeiro (UI otimista)
+    setTasks(prev => prev.filter(t => !idsToDelete.includes(t.id)));
+    setSelectedTaskIds([]);
+    setShowBulkDeleteConfirm(false); // Fecha o modal
+    showToast("Excluído", `${idsToDelete.length} tarefas excluídas com sucesso.`, "success");
+
+    // Deleta no banco de dados
+    for (const id of idsToDelete) {
+      fetch(`http://localhost:3000/api/kanban/${id}`, {
+        method: "DELETE",
+      }).catch(err => console.error(err));
+    }
+  };
+
   const [zoomScale, setZoomScale] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDraggingImage, setIsDraggingImage] = useState(false);
   const [startPan, setStartPan] = useState({ x: 0, y: 0 });
 
   const handleZoom = (factor: number) => {
-    setZoomScale(prev => Math.min(Math.max(0.2, prev * factor), 5)); // Limites: 20% a 500%
+    setZoomScale(prev => Math.min(Math.max(0.2, prev * factor), 5));
   };
 
   const resetZoom = () => {
     setZoomScale(1);
     setPan({ x: 0, y: 0 });
   };
-
-  useEffect(() => {
-    fetch("http://localhost:3000/api/kanban")
-      .then((res) => res.json())
-      .then((data) => {
-        setTasks(data);
-        setIsLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setIsLoading(false);
-        showToast(
-          "Erro de Conexão",
-          "Não foi possível carregar as tarefas do banco de dados.",
-          "danger",
-        );
-      });
-  }, []);
 
   const showToast = (
     title: string,
@@ -2165,10 +2045,8 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
         }
       }
 
-      // 1. Descobre o nome da nova coluna para formatar a mensagem
       const newColTitle = COLUMNS.find((c) => c.id === newColumnId)?.title || newColumnId;
 
-      // 2. Cria o log de atividade com o usuário autenticado
       const moveLog: Comment = {
         id: String(Date.now() + Math.random()),
         user: loggedUser.name,
@@ -2178,7 +2056,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
         isSystem: true
       };
 
-      // 3. Salva a nova coluna e empurra o log para o histórico
       const updatedTask = {
         ...task,
         columnId: newColumnId,
@@ -2295,31 +2172,24 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
   };
 
   const handleDeleteTask = async (taskId: string) => {
-    // 1. Fotografa a tarefa antes de apagá-la para pegar os anexos
     const taskData = tasks.find(t => t.id === taskId);
-
-    // 2. Atualiza a tela instantaneamente (UX fluida)
     setTasks(tasks.filter((t) => t.id !== taskId));
 
     try {
-      // 3. Limpeza Profunda: Varre e deleta os arquivos físicos do servidor
       if (taskData && taskData.attachments.length > 0) {
         for (const att of taskData.attachments) {
           if (att.url) {
             const urlParts = att.url.split('/');
             const filename = decodeURIComponent(urlParts[urlParts.length - 1]);
-            // Dispara exclusão física do arquivo (ignora erros individuais para não travar a exclusão da tarefa)
             await fetch(`http://localhost:3000/api/upload/${filename}`, { method: 'DELETE' })
               .catch(err => console.error(`Erro ao deletar anexo ${filename}:`, err));
           }
         }
       }
 
-      // 4. Deleta a tarefa (e tudo dentro dela) do Banco de Dados
       await fetch(`http://localhost:3000/api/kanban/${taskId}`, {
         method: "DELETE",
       });
-
     } catch (e) {
       console.error("Erro fatal no Delete DB", e);
     }
@@ -2354,50 +2224,47 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
     }
   };
 
-  // Função para gerar Cores de Fundo e Bordas Suaves para todos os cartões
   const getCardStyle = (task: Task, col: Column) => {
-    // 1. Urgente sempre sobrescreve qualquer coluna e fica vermelho vivo
     if (task.priority === "Urgente") {
       return {
-        backgroundColor: "#fee2e2", // Vermelho mais forte
+        backgroundColor: "#fee2e2",
         borderColor: "#fca5a5",
         borderLeftColor: "#ef4444",
       };
     }
 
-    // 2. Cores sólidas e distintas para cada coluna (tons mais intensos)
     switch (col.color) {
-      case "#64748b": // Coluna: Backlog (Cinza)
+      case "#64748b":
         return {
-          backgroundColor: "#f1f5f9", // Cinza visível
+          backgroundColor: "#f1f5f9",
           borderColor: "#cbd5e1",
           borderLeftColor: "#64748b",
         };
-      case "#3b82f6": // Coluna: Execução (Azul)
+      case "#3b82f6":
         return {
-          backgroundColor: "#dbeafe", // Azul visível
+          backgroundColor: "#dbeafe",
           borderColor: "#93c5fd",
           borderLeftColor: "#3b82f6",
         };
-      case "#8b5cf6": // Coluna: Validação (Roxo)
+      case "#8b5cf6":
         return {
-          backgroundColor: "#f3e8ff", // Roxo visível
+          backgroundColor: "#f3e8ff",
           borderColor: "#d8b4fe",
           borderLeftColor: "#8b5cf6",
         };
-      case "#10b981": // Coluna: Concluído (Verde)
+      case "#10b981":
         return {
-          backgroundColor: "#dcfce7", // Verde visível
+          backgroundColor: "#dcfce7",
           borderColor: "#86efac",
           borderLeftColor: "#10b981",
         };
-      case "#f59e0b": // Agrupamento: Alta Prioridade (Laranja)
+      case "#f59e0b":
         return {
           backgroundColor: "#fef3c7",
           borderColor: "#fcd34d",
           borderLeftColor: "#f59e0b",
         };
-      case "#0ea5e9": // Agrupamento: Média Prioridade (Azul Céu)
+      case "#0ea5e9":
         return {
           backgroundColor: "#e0f2fe",
           borderColor: "#7dd3fc",
@@ -2410,6 +2277,67 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
           borderLeftColor: col.color,
         };
     }
+  };
+
+  const handleInlineStatusChange = async (taskId: string, newColId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const task = tasks.find(t => t.id === taskId);
+    if (!task || task.columnId === newColId) return;
+
+    if (newColId === "execucao") {
+      const execTasksCount = tasks.filter((t) => t.columnId === "execucao").length;
+      const limit = COLUMNS.find((c) => c.id === "execucao")?.wipLimit || 10;
+      if (execTasksCount >= limit) {
+        showToast("Bloqueio de WIP", `A coluna de Execução atingiu o limite de ${limit} tarefas.`, "danger");
+        setInlineStatusPopId(null);
+        return;
+      }
+    }
+
+    const newCol = COLUMNS.find(c => c.id === newColId);
+    const sysLog: Comment = {
+      id: String(Date.now() + Math.random()),
+      user: loggedUser.name,
+      avatar: loggedUser.avatarUrl,
+      text: `moveu a tarefa para a coluna "${newCol?.title}" via lista`,
+      time: obterHoraAtual(),
+      isSystem: true
+    };
+
+    const updatedTask = {
+      ...task,
+      columnId: newColId,
+      comments: [...task.comments, sysLog]
+    };
+
+    handleUpdateTask(updatedTask);
+    setInlineStatusPopId(null);
+    showToast("Atualizado", "Status alterado com sucesso.", "success");
+  };
+
+  const handleInlinePriorityChange = async (taskId: string, newPrio: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const task = tasks.find(t => t.id === taskId);
+    if (!task || task.priority === newPrio) return;
+
+    const sysLog: Comment = {
+      id: String(Date.now() + Math.random()),
+      user: loggedUser.name,
+      avatar: loggedUser.avatarUrl,
+      text: `alterou a prioridade para ${newPrio} via lista`,
+      time: obterHoraAtual(),
+      isSystem: true
+    };
+
+    const updatedTask = {
+      ...task,
+      priority: newPrio as any,
+      comments: [...task.comments, sysLog]
+    };
+
+    handleUpdateTask(updatedTask);
+    setInlinePrioPopId(null);
+    showToast("Atualizado", "Prioridade alterada com sucesso.", "success");
   };
 
   const renderCalendarNewTask = () => {
@@ -2518,27 +2446,169 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
     );
   };
 
+  const priorityWeight = (p: string) => {
+    switch (p) {
+      case "Urgente": return 4;
+      case "Alta": return 3;
+      case "Média": return 2;
+      default: return 1;
+    }
+  };
+
   const filteredTasks = useMemo(() => {
-    return tasks.filter((t) => {
-      // 1. Busca por texto
+    let list = tasks.filter((t) => {
       const matchesSearch = !searchQuery || t.title.toLowerCase().includes(searchQuery.toLowerCase()) || t.description.toLowerCase().includes(searchQuery.toLowerCase());
-
-      // 2. Filtro de Etiqueta (Categoria)
       const matchesTag = filterTag === "Todas" || t.tag === filterTag;
-
-      // 3. Filtro de Prioridade
       const matchesPriority = filterPriority === "Todas" || t.priority === filterPriority;
-
-      // 4. Filtro de Responsável
       const matchesAssignee = filterAssignee === "Todos"
         ? true
         : filterAssignee === "Unassigned"
           ? t.assignees.length === 0
           : t.assignees.some(a => a.id === filterAssignee);
 
-      return matchesSearch && matchesTag && matchesPriority && matchesAssignee;
+      let matchesQuick = true;
+      if (quickFilter === 'mine') {
+        matchesQuick = t.assignees.some(a => a.id === loggedUser.id);
+      } else if (quickFilter === 'overdue') {
+        matchesQuick = Boolean(t.dueDate && t.dueDate <= "2026-09-09" && t.columnId !== "concluido");
+      } else if (quickFilter === 'urgent') {
+        matchesQuick = t.priority === "Urgente";
+      }
+
+      return matchesSearch && matchesTag && matchesPriority && matchesAssignee && matchesQuick;
     });
-  }, [tasks, searchQuery, filterTag, filterPriority, filterAssignee]);
+
+    if (viewMode === 'list') {
+      list.sort((a, b) => {
+        let valA: any = "";
+        let valB: any = "";
+
+        if (sortField === 'title') {
+          valA = a.title.toLowerCase();
+          valB = b.title.toLowerCase();
+        } else if (sortField === 'dueDate') {
+          valA = a.dueDate || "9999-12-31";
+          valB = b.dueDate || "9999-12-31";
+        } else if (sortField === 'priority') {
+          valA = priorityWeight(a.priority);
+          valB = priorityWeight(b.priority);
+        } else if (sortField === 'status') {
+          valA = a.columnId;
+          valB = b.columnId;
+        }
+
+        if (valA < valB) return sortDirection === 'asc' ? -1 : 1;
+        if (valA > valB) return sortDirection === 'asc' ? 1 : -1;
+        return 0;
+      });
+    }
+
+    return list;
+  }, [tasks, searchQuery, filterTag, filterPriority, filterAssignee, quickFilter, viewMode, sortField, sortDirection, loggedUser.id]);
+
+  // Funções de Bulk Actions (Ações em Massa)
+  const handleSelectAllList = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.checked) {
+      setSelectedTaskIds(filteredTasks.map(t => t.id));
+    } else {
+      setSelectedTaskIds([]);
+    }
+  };
+
+  const handleToggleSelectTask = (taskId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedTaskIds(prev =>
+      prev.includes(taskId) ? prev.filter(id => id !== taskId) : [...prev, taskId]
+    );
+  };
+
+  const handleBulkUpdateColumn = async (newColId: string) => {
+    const newCol = COLUMNS.find(c => c.id === newColId);
+    const updatedTasks = tasks.map(t => {
+      if (selectedTaskIds.includes(t.id)) {
+        const sysLog: Comment = {
+          id: String(Date.now() + Math.random()),
+          user: loggedUser.name,
+          avatar: loggedUser.avatarUrl,
+          text: `moveu a tarefa em lote para a coluna "${newCol?.title}"`,
+          time: obterHoraAtual(),
+          isSystem: true
+        };
+        return { ...t, columnId: newColId, comments: [...t.comments, sysLog] };
+      }
+      return t;
+    });
+    setTasks(updatedTasks);
+    setSelectedTaskIds([]);
+    setBulkStatusPopOpen(false);
+    showToast("Atualizado", `${selectedTaskIds.length} tarefas movidas com sucesso.`, "success");
+
+    for (const id of selectedTaskIds) {
+      const taskObj = updatedTasks.find(t => t.id === id);
+      if (taskObj) {
+        fetch(`http://localhost:3000/api/kanban/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(taskObj),
+        }).catch(err => console.error(err));
+      }
+    }
+  };
+
+  const handleBulkUpdatePriority = async (newPrio: string) => {
+    const updatedTasks = tasks.map(t => {
+      if (selectedTaskIds.includes(t.id)) {
+        const sysLog: Comment = {
+          id: String(Date.now() + Math.random()),
+          user: loggedUser.name,
+          avatar: loggedUser.avatarUrl,
+          text: `alterou a prioridade em lote para ${newPrio}`,
+          time: obterHoraAtual(),
+          isSystem: true
+        };
+        return { ...t, priority: newPrio as any, comments: [...t.comments, sysLog] };
+      }
+      return t;
+    });
+    setTasks(updatedTasks);
+    setSelectedTaskIds([]);
+    setBulkPrioPopOpen(false);
+    showToast("Atualizado", `${selectedTaskIds.length} tarefas atualizadas com sucesso.`, "success");
+
+    for (const id of selectedTaskIds) {
+      const taskObj = updatedTasks.find(t => t.id === id);
+      if (taskObj) {
+        fetch(`http://localhost:3000/api/kanban/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(taskObj),
+        }).catch(err => console.error(err));
+      }
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (!window.confirm(`Tem certeza que deseja excluir ${selectedTaskIds.length} tarefas selecionadas?`)) return;
+    const idsToDelete = [...selectedTaskIds];
+    setTasks(prev => prev.filter(t => !idsToDelete.includes(t.id)));
+    setSelectedTaskIds([]);
+    showToast("Excluído", `${idsToDelete.length} tarefas excluídas com sucesso.`, "success");
+
+    for (const id of idsToDelete) {
+      fetch(`http://localhost:3000/api/kanban/${id}`, {
+        method: "DELETE",
+      }).catch(err => console.error(err));
+    }
+  };
+
+  const handleSortClick = (field: 'title' | 'dueDate' | 'priority' | 'status') => {
+    if (sortField === field) {
+      setSortDirection(prev => prev === 'asc' ? 'desc' : 'asc');
+    } else {
+      setSortField(field);
+      setSortDirection('asc');
+    }
+  };
 
   if (isLoading) {
     return (
@@ -2584,7 +2654,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
         .cursor-pointer { cursor: pointer; }
         
         .focus-within-border-primary:focus-within { border-color: #3b82f6 !important; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.1); }
-
         .board-avatar { width: 24px; height: 24px; border-radius: 50%; background-color: #1e293b; color: #ffffff; display: flex; align-items: center; justify-content: center; font-size: 0.65rem; font-weight: bold; border: 2px solid #ffffff; margin-left: -8px; }
         .board-avatar:first-child { margin-left: 0; }
       `}</style>
@@ -2615,8 +2684,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
         <div className="bg-white border-bottom px-4 py-3 flex-shrink-0 z-2 shadow-sm d-flex justify-content-between align-items-center">
           <div>
             <h4 className="fw-bold text-dark mb-1">
-              <i className="bi bi-kanban me-2 text-primary"></i>Kanban
-              Operacional
+              <i className="bi bi-kanban me-2 text-primary"></i>Kanban Operacional
             </h4>
           </div>
 
@@ -2640,7 +2708,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
               />
             </div>
 
-            {/* ================= FILTRO ================= */}
             <SmartPopover
               isOpen={showFilterDrop}
               onClose={() => setShowFilterDrop(false)}
@@ -2659,7 +2726,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 className="bg-white border border-secondary border-opacity-25 rounded-4 shadow-lg pb-3 custom-scroll"
                 style={{ width: "300px", maxHeight: "80vh", overflowY: "auto", animation: "slideDownControl 0.2s ease-out" }}
               >
-                {/* Cabeçalho do Filtro */}
                 <div className="px-4 py-3 mb-2 border-bottom border-secondary border-opacity-10 d-flex justify-content-between align-items-center bg-light z-1 position-sticky top-0" style={{ borderTopLeftRadius: '16px', borderTopRightRadius: '16px' }}>
                   <span className="text-dark fw-bold d-flex align-items-center gap-2">
                     <i className="bi bi-sliders"></i> Filtros
@@ -2668,7 +2734,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                     <span
                       className="badge bg-danger bg-opacity-10 text-danger cursor-pointer hover-bg-danger hover-text-white transition-all border border-danger border-opacity-25"
                       onClick={() => { setFilterTag("Todas"); setFilterPriority("Todas"); setFilterAssignee("Todos"); }}
-                      title="Limpar todos os filtros"
                     >
                       <i className="bi bi-x-circle me-1"></i> Limpar
                     </span>
@@ -2676,7 +2741,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 </div>
 
                 <div className="px-4">
-                  {/* SEÇÃO 1: CATEGORIA */}
                   <div className="text-muted fw-bold text-uppercase mb-2 mt-2" style={{ letterSpacing: '0.5px', fontSize: '0.65rem' }}>Categoria</div>
                   <div className="d-flex flex-wrap gap-2 mb-4">
                     {["Todas", "Processo", "Dispositivo", "Melhoria", "Rotina"].map(tag => (
@@ -2691,7 +2755,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                     ))}
                   </div>
 
-                  {/* SEÇÃO 2: PRIORIDADE */}
                   <div className="text-muted fw-bold text-uppercase mb-2" style={{ letterSpacing: '0.5px', fontSize: '0.65rem' }}>Prioridade / Risco</div>
                   <div className="d-flex flex-wrap gap-2 mb-4">
                     {["Todas", "Baixa", "Média", "Alta", "Urgente"].map(prio => {
@@ -2701,7 +2764,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                         else if (prio === 'Alta') badgeClass = 'bg-warning text-dark border-warning shadow-sm';
                         else if (prio === 'Média') badgeClass = 'bg-info text-dark border-info shadow-sm';
                         else if (prio === 'Baixa') badgeClass = 'bg-secondary text-white border-secondary shadow-sm';
-                        else badgeClass = 'bg-dark text-white border-dark shadow-sm';
                       }
                       return (
                         <span
@@ -2716,7 +2778,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                     })}
                   </div>
 
-                  {/* SEÇÃO 3: RESPONSÁVEL */}
                   <div className="text-muted fw-bold text-uppercase mb-2" style={{ letterSpacing: '0.5px', fontSize: '0.65rem' }}>Responsável</div>
                   <select
                     className="form-select form-select-sm border-secondary border-opacity-25 shadow-none fw-medium text-dark rounded-3"
@@ -2734,7 +2795,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
               </div>
             </SmartPopover>
 
-            {/* ================= AGRUPAMENTO ================= */}
             <SmartPopover
               isOpen={showGroupDrop}
               onClose={() => setShowGroupDrop(false)}
@@ -2758,7 +2818,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                   </span>
                 </div>
 
-                {/* Agrupar por Coluna (Padrão) */}
                 <div
                   className={`dropdown-item-pill d-flex align-items-center gap-3 mx-2 mb-1 py-2 ${groupBy === "column" ? "bg-primary bg-opacity-10 text-primary fw-bold" : "text-dark hover-bg-light"}`}
                   onClick={() => { setGroupBy("column"); setShowGroupDrop(false); }}
@@ -2773,7 +2832,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                   {groupBy === "column" && <i className="bi bi-check2 ms-auto fs-5"></i>}
                 </div>
 
-                {/* Agrupar por Prioridade */}
                 <div
                   className={`dropdown-item-pill d-flex align-items-center gap-3 mx-2 mb-1 py-2 ${groupBy === "priority" ? "bg-dark text-white fw-bold shadow-sm" : "text-dark hover-bg-light"}`}
                   onClick={() => { setGroupBy("priority"); setShowGroupDrop(false); }}
@@ -2788,7 +2846,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                   {groupBy === "priority" && <i className="bi bi-check2 ms-auto fs-5"></i>}
                 </div>
 
-                {/* Agrupar por Prazo */}
                 <div
                   className={`dropdown-item-pill d-flex align-items-center gap-3 mx-2 py-2 ${groupBy === "dueDate" ? "bg-info text-white fw-bold shadow-sm" : "text-dark hover-bg-light"}`}
                   onClick={() => { setGroupBy("dueDate"); setShowGroupDrop(false); }}
@@ -2831,192 +2888,512 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
           </div>
         </div>
 
+        {/* =======================================================
+            VIEW: LISTA APRIMORADA (COM CHIPS, BULK, EDIT INLINE, SORT)
+        ======================================================= */}
 {viewMode === "list" && (
           <div
-            className="flex-grow-1 p-4 custom-scroll"
-            style={{ overflowY: "auto" }}
+            className="flex-grow-1 p-4 custom-scroll d-flex flex-column"
+            style={{ overflowY: "auto", backgroundColor: "#f8fafc" }}
           >
-            <div className="bg-white rounded-4 shadow-sm border border-secondary border-opacity-10 overflow-hidden">
-              <table className="table table-hover align-middle mb-0">
-                <thead className="bg-light border-bottom border-secondary border-opacity-10">
-                  <tr>
-                    <th className="text-muted small fw-bold text-uppercase py-3 ps-4" style={{ fontSize: '0.7rem', letterSpacing: '0.5px' }}>
-                      Tarefa / Escopo
-                    </th>
-                    <th className="text-muted small fw-bold text-uppercase py-3" style={{ fontSize: '0.7rem', letterSpacing: '0.5px', width: '180px' }}>
-                      Status
-                    </th>
-                    <th className="text-muted small fw-bold text-uppercase py-3" style={{ fontSize: '0.7rem', letterSpacing: '0.5px', width: '150px' }}>
-                      Prioridade
-                    </th>
-                    <th className="text-muted small fw-bold text-uppercase py-3" style={{ fontSize: '0.7rem', letterSpacing: '0.5px', width: '140px' }}>
-                      Categoria
-                    </th>
-                    {/* 👇 NOVA COLUNA DE CHECKLIST */}
-                    <th className="text-muted small fw-bold text-uppercase py-3" style={{ fontSize: '0.7rem', letterSpacing: '0.5px', width: '150px' }}>
-                      Checklist
-                    </th>
-                    <th className="text-muted small fw-bold text-uppercase py-3" style={{ fontSize: '0.7rem', letterSpacing: '0.5px', width: '130px' }}>
-                      Vencimento
-                    </th>
-                    <th className="text-muted small fw-bold text-uppercase py-3 pe-4 text-end" style={{ fontSize: '0.7rem', letterSpacing: '0.5px', width: '110px' }}>
-                      Equipe
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredTasks.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={7}
-                        className="text-center py-5 text-muted fw-bold"
+            {/* =========================================
+                1. CHIPS DE FILTRO RÁPIDO E AÇÕES EM MASSA
+            ========================================= */}
+            <div className="d-flex align-items-center justify-content-between mb-4 flex-wrap gap-3">
+              
+              {/* Grupo de Filtros Rápidos */}
+<div className="d-inline-flex align-items-center p-1 bg-light rounded-pill border border-secondary border-opacity-10 shadow-none">
+                <span className="text-secondary fw-bold ms-3 me-3 text-uppercase" style={{ fontSize: '0.65rem', letterSpacing: '0.8px', opacity: 0.7 }}>
+                  Visualizar
+                </span>
+                <div className="d-flex gap-1">
+                  {[
+                    { id: 'all', label: 'Todas', icon: 'bi-list-task', activeColor: 'text-primary' },
+                    { id: 'mine', label: 'Minhas Tarefas', icon: 'bi-person-fill', activeColor: 'text-info' },
+                    { id: 'overdue', label: 'Atrasadas / Hoje', icon: 'bi-clock-fill', activeColor: 'text-warning' },
+                    { id: 'urgent', label: 'Urgentes', icon: 'bi-flag-fill', activeColor: 'text-danger' },
+                  ].map(chip => {
+                    const isActive = quickFilter === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        className={`btn btn-sm rounded-pill fw-bold transition-all d-flex align-items-center gap-2 px-3 py-1.5 border-0 ${
+                          isActive 
+                            ? 'bg-white text-dark shadow-sm' 
+                            : 'bg-transparent text-muted hover-bg-white hover-text-dark'
+                        }`}
+                        style={{ fontSize: '0.75rem' }}
+                        onClick={() => setQuickFilter(chip.id as any)}
                       >
-                        <i className="bi bi-inbox fs-2 d-block mb-2 opacity-50"></i>
-                        Nenhuma tarefa encontrada.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredTasks.map((t) => {
-                      const currentColumn = COLUMNS.find((c) => c.id === t.columnId) || COLUMNS[0];
-                      
-                      // 👈 CÁLCULO DO PROGRESSO DO CHECKLIST
-                      const totalSubtasks = t.subtasks.length;
-                      const completedSubtasks = t.subtasks.filter((s) => s.completed).length;
-                      const progressPercent = totalSubtasks === 0 ? 0 : Math.round((completedSubtasks / totalSubtasks) * 100);
+                        <i className={`bi ${chip.icon} ${isActive ? chip.activeColor : 'opacity-50'}`}></i> 
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-                      return (
-                        <tr
-                          key={t.id}
-                          className="transition-all hover-bg-light"
-                          style={{ cursor: "pointer" }}
-                          onClick={() => setActiveTask(t)}
-                        >
-                          {/* TAREFA */}
-                          <td className="ps-4 py-3">
-                            <div className="fw-bold text-dark mb-1" style={{ fontSize: '0.9rem' }}>{t.title}</div>
-                            {t.description && (
-                              <div className="text-muted text-truncate" style={{ fontSize: '0.75rem', maxWidth: '350px' }}>
-                                {t.description}
-                              </div>
-                            )}
-                          </td>
+              {showBulkDeleteConfirm && (
+          <div
+            style={{
+              position: "fixed",
+              inset: 0,
+              backgroundColor: "rgba(15, 23, 42, 0.6)",
+              zIndex: 99999,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              backdropFilter: "blur(4px)",
+            }}
+            onClick={() => setShowBulkDeleteConfirm(false)}
+          >
+            <div
+              className="bg-white rounded-4 shadow-lg d-flex flex-column overflow-hidden"
+              style={{ width: "90%", maxWidth: "420px", animation: "slideDownControl 0.2s ease-out" }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Cabeçalho Vermelho de Alerta */}
+              <div className="bg-danger bg-opacity-10 px-4 py-3 border-bottom border-danger border-opacity-25 d-flex align-items-center gap-3">
+                <div className="bg-danger text-white rounded-circle d-flex align-items-center justify-content-center shadow-sm flex-shrink-0" style={{ width: '40px', height: '40px' }}>
+                  <i className="bi bi-exclamation-triangle-fill fs-5"></i>
+                </div>
+                <div>
+                  <h5 className="fw-bold text-danger mb-0 fs-5">Exclusão em Massa</h5>
+                  <span className="text-danger opacity-75 small fw-bold">Ação irreversível</span>
+                </div>
+              </div>
 
-                          {/* STATUS */}
-                          <td>
-                            <span 
-                              className="badge border fw-bold d-inline-flex align-items-center gap-2 px-2.5 py-1.5 rounded-pill shadow-sm"
-                              style={{ 
-                                backgroundColor: `${currentColumn.color}15`, 
-                                color: currentColumn.color === '#64748b' ? '#334155' : currentColumn.color, 
-                                borderColor: `${currentColumn.color}40`,
-                                fontSize: '0.75rem'
-                              }}
-                            >
-                              <div
-                                className="rounded-circle shadow-sm"
-                                style={{
-                                  width: "7px",
-                                  height: "7px",
-                                  backgroundColor: currentColumn.color,
-                                }}
-                              ></div>
-                              {currentColumn.title}
-                            </span>
-                          </td>
+              {/* Corpo do Alerta */}
+              <div className="p-4">
+                <p className="text-dark mb-1" style={{ fontSize: '0.95rem' }}>
+                  Tem certeza que deseja excluir as tarefas selecionadas?
+                </p>
+                <p className="fw-bold text-dark border-start border-3 border-danger ps-2 bg-light py-2 px-3 rounded-end mb-3" style={{ fontSize: '0.9rem' }}>
+                  {selectedTaskIds.length} tarefas selecionadas
+                </p>
+                <p className="text-muted small mb-0">
+                  <i className="bi bi-info-circle me-1"></i>
+                  Todos os arquivos anexados, histórico de atividades e checklists vinculados serão apagados permanentemente.
+                </p>
+              </div>
 
-                          {/* PRIORIDADE */}
-                          <td>{getPriorityBadge(t.priority)}</td>
-
-                          {/* CATEGORIA */}
-                          <td>
-                            <span className="badge bg-light text-secondary border border-secondary border-opacity-25 px-2.5 py-1 rounded-pill fw-bold" style={{ fontSize: "0.7rem" }}>
-                              <i className="bi bi-tag-fill me-1 text-primary opacity-75"></i>
-                              {t.tag}
-                            </span>
-                          </td>
-
-                          {/* 👇 COLUNA DE CHECKLIST COM BARRA DE PROGRESSO */}
-                          <td>
-                            {totalSubtasks === 0 ? (
-                              <span className="text-muted opacity-50" style={{ fontSize: '0.75rem' }}>Sem etapas</span>
-                            ) : (
-                              <div className="d-flex flex-column gap-1" style={{ width: '120px' }}>
-                                <div className="d-flex justify-content-between text-muted fw-bold" style={{ fontSize: '0.65rem' }}>
-                                  <span><i className="bi bi-ui-checks me-1"></i>{completedSubtasks}/{totalSubtasks}</span>
-                                  <span>{progressPercent}%</span>
-                                </div>
-                                <div className="progress shadow-sm" style={{ height: "6px", borderRadius: "3px" }}>
-                                  <div
-                                    className="progress-bar bg-success transition-all"
-                                    style={{ width: `${progressPercent}%` }}
-                                  ></div>
-                                </div>
-                              </div>
-                            )}
-                          </td>
-
-                          {/* VENCIMENTO */}
-                          <td>
-                            <div className="d-flex align-items-center gap-1.5 text-secondary fw-bold" style={{ fontSize: "0.8rem" }}>
-                              <i className="bi bi-calendar-event text-muted"></i>
-                              {t.dueDate ? formatarDataVisual(t.dueDate) : "-"}
-                            </div>
-                          </td>
-
-                          {/* EQUIPE */}
-                          <td className="pe-4 text-end">
-                            <div className="d-flex align-items-center justify-content-end">
-                              {t.assignees.length > 0 ? (
-                                t.assignees.map((user) => (
-                                  <div
-                                    key={user.id}
-                                    className="board-avatar shadow-sm"
-                                    style={{ width: '26px', height: '26px', fontSize: '0.65rem' }}
-                                    title={user.name}
-                                  >
-                                    {user.initials}
-                                  </div>
-                                ))
-                              ) : (
-                                <span className="text-muted opacity-50" style={{ fontSize: '0.75rem' }}>—</span>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+              {/* Rodapé com os Botões de Ação */}
+              <div className="bg-light px-4 py-3 border-top d-flex justify-content-end gap-2">
+                <button
+                  className="btn bg-white border border-secondary border-opacity-25 text-dark fw-bold px-4 shadow-sm transition-all hover-bg-light"
+                  onClick={() => setShowBulkDeleteConfirm(false)}
+                >
+                  Cancelar
+                </button>
+                <button
+                  className="btn btn-danger px-4 fw-bold shadow-sm transition-all d-flex align-items-center gap-2"
+                  onClick={confirmBulkDelete} // <--- CHAMA A FUNÇÃO QUE DELETA TUDO
+                >
+                  <i className="bi bi-trash3-fill"></i> Excluir Tudo
+                </button>
+              </div>
             </div>
           </div>
         )}
 
-{/* =======================================================
+              {/* Ações em Massa (Visível apenas quando há itens selecionados) */}
+{selectedTaskIds.length > 0 && (
+                <div className="d-inline-flex align-items-center p-1 bg-light rounded-pill border border-secondary border-opacity-10 shadow-none animate-fade ms-auto">
+                  
+                  {/* Agrupamento com gap idêntico ao do Filtro Visualizar */}
+                  <div className="d-flex gap-1">
+                    
+                    {/* Etiqueta de Seleção (Clone exato da "Pílula Ativa") */}
+                    <div 
+                      className="btn btn-sm rounded-pill fw-bold d-flex align-items-center gap-2 px-3 py-1.5 border-0 bg-white text-dark shadow-sm"
+                      style={{ fontSize: '0.75rem', cursor: 'default', pointerEvents: 'none' }}
+                    >
+                      <i className="bi bi-check-circle-fill text-primary"></i>
+                      {selectedTaskIds.length} selecionadas
+                    </div>
+
+                    {/* Botão: Mover Etapa */}
+                    <SmartPopover
+                      isOpen={bulkStatusPopOpen}
+                      onClose={() => setBulkStatusPopOpen(false)}
+                      trigger={
+                        <button
+                          className="btn btn-sm rounded-pill fw-bold transition-all d-flex align-items-center gap-2 px-3 py-1.5 border-0 bg-transparent text-muted hover-bg-white hover-text-dark shadow-none"
+                          style={{ fontSize: '0.75rem' }}
+                          onClick={() => setBulkStatusPopOpen(!bulkStatusPopOpen)}
+                        >
+                          Mover Etapa <i className="bi bi-chevron-down opacity-50" style={{ fontSize: '0.6rem' }}></i>
+                        </button>
+                      }
+                    >
+                      <div className="bg-white border rounded-3 shadow-lg p-2" style={{ minWidth: '180px' }}>
+                        <div className="text-muted fw-bold px-2 py-1 small text-uppercase" style={{ fontSize: '0.65rem' }}>Mover para:</div>
+                        {COLUMNS.map(col => (
+                          <div
+                            key={col.id}
+                            className="dropdown-item-pill d-flex align-items-center gap-2"
+                            onClick={() => handleBulkUpdateColumn(col.id)}
+                          >
+                            <div className="rounded-circle" style={{ width: '8px', height: '8px', backgroundColor: col.color }}></div>
+                            {col.title}
+                          </div>
+                        ))}
+                      </div>
+                    </SmartPopover>
+
+                    {/* Botão: Prioridade */}
+                    <SmartPopover
+                      isOpen={bulkPrioPopOpen}
+                      onClose={() => setBulkPrioPopOpen(false)}
+                      trigger={
+                        <button
+                          className="btn btn-sm rounded-pill fw-bold transition-all d-flex align-items-center gap-2 px-3 py-1.5 border-0 bg-transparent text-muted hover-bg-white hover-text-dark shadow-none"
+                          style={{ fontSize: '0.75rem' }}
+                          onClick={() => setBulkPrioPopOpen(!bulkPrioPopOpen)}
+                        >
+                          Prioridade <i className="bi bi-chevron-down opacity-50" style={{ fontSize: '0.6rem' }}></i>
+                        </button>
+                      }
+                    >
+                      <div className="bg-white border rounded-3 shadow-lg p-2" style={{ minWidth: '160px' }}>
+                        <div className="text-muted fw-bold px-2 py-1 small text-uppercase" style={{ fontSize: '0.65rem' }}>Definir Prioridade:</div>
+                        {["Baixa", "Média", "Alta", "Urgente"].map(p => (
+                          <div
+                            key={p}
+                            className="dropdown-item-pill d-flex align-items-center gap-2"
+                            onClick={() => handleBulkUpdatePriority(p)}
+                          >
+                            <i className="bi bi-flag-fill" style={{ color: getPriorityIconColor(p) }}></i> {p}
+                          </div>
+                        ))}
+                      </div>
+                    </SmartPopover>
+
+                    {/* Divisória sutil alinhada */}
+                    <div className="d-flex align-items-center px-1">
+                      <div className="vr bg-secondary opacity-25" style={{ height: '16px', width: '1.5px' }}></div>
+                    </div>
+
+                    {/* Botão: Excluir */}
+                    <button
+                      className="btn btn-sm rounded-pill fw-bold transition-all d-flex align-items-center justify-content-center px-3 py-1.5 border-0 bg-transparent text-danger hover-bg-white shadow-none"
+                      style={{ fontSize: '0.75rem' }}
+                      onClick={handleBulkDeleteClick}
+                      title="Excluir selecionadas"
+                    >
+                      <i className="bi bi-trash3-fill"></i>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* =========================================
+                2. TABELA APRIMORADA (SAAS LOOK)
+            ========================================= */}
+            <div className="bg-white rounded-4 shadow-sm border border-secondary border-opacity-10 flex-grow-1 overflow-hidden d-flex flex-column">
+              <div className="table-responsive flex-grow-1 custom-scroll">
+                <table className="table align-middle mb-0" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
+                  
+                  {/* CABEÇALHO DA TABELA */}
+                  <thead style={{ position: 'sticky', top: 0, zIndex: 10 }}>
+                    <tr className="bg-light">
+                      <th className="py-3 ps-4 border-bottom border-secondary border-opacity-10" style={{ width: '50px', backgroundColor: '#f8fafc' }}>
+                        <input
+                          type="checkbox"
+                          className="form-check-input cursor-pointer shadow-sm border-secondary border-opacity-50"
+                          style={{ width: '18px', height: '18px' }}
+                          onChange={handleSelectAllList}
+                          checked={filteredTasks.length > 0 && selectedTaskIds.length === filteredTasks.length}
+                        />
+                      </th>
+                      <th
+                        className="text-secondary fw-bold text-uppercase py-3 border-bottom border-secondary border-opacity-10 cursor-pointer hover-text-primary transition-all"
+                        style={{ fontSize: '0.68rem', letterSpacing: '0.5px', backgroundColor: '#f8fafc' }}
+                        onClick={() => handleSortClick('title')}
+                      >
+                        <div className="d-flex align-items-center gap-1">
+                          Tarefa / Escopo {sortField === 'title' && <i className={`bi bi-arrow-${sortDirection === 'asc' ? 'up' : 'down'} text-primary`}></i>}
+                        </div>
+                      </th>
+                      <th
+                        className="text-secondary fw-bold text-uppercase py-3 border-bottom border-secondary border-opacity-10 cursor-pointer hover-text-primary transition-all"
+                        style={{ fontSize: '0.68rem', letterSpacing: '0.5px', width: '180px', backgroundColor: '#f8fafc' }}
+                        onClick={() => handleSortClick('status')}
+                      >
+                        <div className="d-flex align-items-center gap-1">
+                          Status {sortField === 'status' && <i className={`bi bi-arrow-${sortDirection === 'asc' ? 'up' : 'down'} text-primary`}></i>}
+                        </div>
+                      </th>
+                      <th
+                        className="text-secondary fw-bold text-uppercase py-3 border-bottom border-secondary border-opacity-10 cursor-pointer hover-text-primary transition-all"
+                        style={{ fontSize: '0.68rem', letterSpacing: '0.5px', width: '150px', backgroundColor: '#f8fafc' }}
+                        onClick={() => handleSortClick('priority')}
+                      >
+                        <div className="d-flex align-items-center gap-1">
+                          Prioridade {sortField === 'priority' && <i className={`bi bi-arrow-${sortDirection === 'asc' ? 'up' : 'down'} text-primary`}></i>}
+                        </div>
+                      </th>
+                      <th className="text-secondary fw-bold text-uppercase py-3 border-bottom border-secondary border-opacity-10" style={{ fontSize: '0.68rem', letterSpacing: '0.5px', width: '140px', backgroundColor: '#f8fafc' }}>
+                        Categoria
+                      </th>
+                      <th className="text-secondary fw-bold text-uppercase py-3 border-bottom border-secondary border-opacity-10" style={{ fontSize: '0.68rem', letterSpacing: '0.5px', width: '160px', backgroundColor: '#f8fafc' }}>
+                        Checklist
+                      </th>
+                      <th
+                        className="text-secondary fw-bold text-uppercase py-3 border-bottom border-secondary border-opacity-10 cursor-pointer hover-text-primary transition-all"
+                        style={{ fontSize: '0.68rem', letterSpacing: '0.5px', width: '150px', backgroundColor: '#f8fafc' }}
+                        onClick={() => handleSortClick('dueDate')}
+                      >
+                        <div className="d-flex align-items-center gap-1">
+                          Vencimento {sortField === 'dueDate' && <i className={`bi bi-arrow-${sortDirection === 'asc' ? 'up' : 'down'} text-primary`}></i>}
+                        </div>
+                      </th>
+                      <th className="text-secondary fw-bold text-uppercase py-3 pe-4 text-end border-bottom border-secondary border-opacity-10" style={{ fontSize: '0.68rem', letterSpacing: '0.5px', width: '120px', backgroundColor: '#f8fafc' }}>
+                        Equipe
+                      </th>
+                    </tr>
+                  </thead>
+
+                  {/* CORPO DA TABELA */}
+                  <tbody>
+                    {filteredTasks.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="text-center py-5">
+                          <div className="d-flex flex-column align-items-center justify-content-center opacity-50 my-4">
+                            <div className="bg-light rounded-circle d-flex justify-content-center align-items-center mb-3" style={{ width: '64px', height: '64px' }}>
+                              <i className="bi bi-inbox text-secondary fs-2"></i>
+                            </div>
+                            <h6 className="fw-bold text-dark mb-1">Nenhuma tarefa encontrada</h6>
+                            <span className="text-muted small">Tente ajustar os filtros ou busque por outro termo.</span>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredTasks.map((t) => {
+                        const currentColumn = COLUMNS.find((c) => c.id === t.columnId) || COLUMNS[0];
+                        const isSelected = selectedTaskIds.includes(t.id);
+
+                        const totalSubtasks = t.subtasks.length;
+                        const completedSubtasks = t.subtasks.filter((s) => s.completed).length;
+                        const progressPercent = totalSubtasks === 0 ? 0 : Math.round((completedSubtasks / totalSubtasks) * 100);
+
+                        // Lógica de Vencimento
+                        const today = new Date();
+                        const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+                        const isOverdue = t.dueDate && t.dueDate < todayStr && t.columnId !== "concluido";
+                        const isDueToday = t.dueDate && t.dueDate === todayStr && t.columnId !== "concluido";
+
+                        return (
+                          <tr
+                            key={t.id}
+                            className="transition-all"
+                            style={{ 
+                              cursor: "pointer", 
+                              backgroundColor: isSelected ? 'rgba(59, 130, 246, 0.03)' : '#fff',
+                            }}
+                            onMouseEnter={(e) => { if(!isSelected) e.currentTarget.style.backgroundColor = '#f8fafc'; }}
+                            onMouseLeave={(e) => { if(!isSelected) e.currentTarget.style.backgroundColor = '#fff'; }}
+                            onClick={() => setActiveTask(t)}
+                          >
+                            {/* CHECKBOX */}
+                            <td className="ps-4 py-3 border-bottom border-secondary border-opacity-10" onClick={(e) => e.stopPropagation()}>
+                              <input
+                                type="checkbox"
+                                className="form-check-input cursor-pointer shadow-none border-secondary border-opacity-50"
+                                style={{ width: '18px', height: '18px' }}
+                                checked={isSelected}
+                                onClick={(e) => handleToggleSelectTask(t.id, e)}
+                                onChange={() => {}}
+                              />
+                            </td>
+
+                            {/* TAREFA / ESCOPO */}
+                            <td className="py-3 border-bottom border-secondary border-opacity-10">
+                              <div className="fw-bold text-dark mb-1" style={{ fontSize: '0.9rem', color: '#1e293b' }}>
+                                {t.title}
+                              </div>
+                              {t.description && (
+                                <div className="text-muted text-truncate" style={{ fontSize: '0.75rem', maxWidth: '350px' }}>
+                                  {t.description}
+                                </div>
+                              )}
+                            </td>
+
+                            {/* STATUS (INLINE EDIT) */}
+                            <td className="border-bottom border-secondary border-opacity-10" onClick={(e) => e.stopPropagation()}>
+                              <SmartPopover
+                                isOpen={inlineStatusPopId === t.id}
+                                onClose={() => setInlineStatusPopId(null)}
+                                trigger={
+                                  <div
+                                    onClick={() => setInlineStatusPopId(inlineStatusPopId === t.id ? null : t.id)}
+                                    className="d-inline-block cursor-pointer"
+                                  >
+                                    <span
+                                      className="badge fw-bold d-inline-flex align-items-center gap-2 px-3 py-2 rounded-pill transition-all"
+                                      style={{
+                                        backgroundColor: `${currentColumn.color}15`,
+                                        color: currentColumn.color === '#64748b' ? '#334155' : currentColumn.color,
+                                        border: `1px solid ${currentColumn.color}30`,
+                                        fontSize: '0.7rem'
+                                      }}
+                                    >
+                                      <div className="rounded-circle shadow-sm" style={{ width: "8px", height: "8px", backgroundColor: currentColumn.color }}></div>
+                                      {currentColumn.title} 
+                                      <i className="bi bi-chevron-down ms-1 opacity-50" style={{ fontSize: '0.55rem' }}></i>
+                                    </span>
+                                  </div>
+                                }
+                              >
+                                <div className="bg-white border rounded-3 shadow-lg p-2" style={{ minWidth: '180px' }}>
+                                  <div className="text-muted fw-bold px-2 py-1 small text-uppercase" style={{ fontSize: '0.65rem' }}>Mudar para:</div>
+                                  {COLUMNS.map(col => (
+                                    <div
+                                      key={col.id}
+                                      className="dropdown-item-pill d-flex align-items-center gap-2"
+                                      onClick={(e) => handleInlineStatusChange(t.id, col.id, e)}
+                                    >
+                                      <div className="rounded-circle" style={{ width: '8px', height: '8px', backgroundColor: col.color }}></div>
+                                      <span className={t.columnId === col.id ? 'fw-bold text-primary' : ''}>{col.title}</span>
+                                      {t.columnId === col.id && <i className="bi bi-check2 ms-auto text-primary"></i>}
+                                    </div>
+                                  ))}
+                                </div>
+                              </SmartPopover>
+                            </td>
+
+                            {/* PRIORIDADE (INLINE EDIT) */}
+                            <td className="border-bottom border-secondary border-opacity-10" onClick={(e) => e.stopPropagation()}>
+                              <SmartPopover
+                                isOpen={inlinePrioPopId === t.id}
+                                onClose={() => setInlinePrioPopId(null)}
+                                trigger={
+                                  <div
+                                    onClick={() => setInlinePrioPopId(inlinePrioPopId === t.id ? null : t.id)}
+                                    className="d-inline-block cursor-pointer hover-opacity-75 transition-all"
+                                  >
+                                    {getPriorityBadge(t.priority)}
+                                  </div>
+                                }
+                              >
+                                <div className="bg-white border rounded-3 shadow-lg p-2" style={{ minWidth: '160px' }}>
+                                  <div className="text-muted fw-bold px-2 py-1 small text-uppercase" style={{ fontSize: '0.65rem' }}>Alterar Prioridade:</div>
+                                  {["Baixa", "Média", "Alta", "Urgente"].map(p => (
+                                    <div
+                                      key={p}
+                                      className="dropdown-item-pill d-flex align-items-center gap-2"
+                                      onClick={(e) => handleInlinePriorityChange(t.id, p, e)}
+                                    >
+                                      <i className="bi bi-flag-fill" style={{ color: getPriorityIconColor(p) }}></i>
+                                      <span className={t.priority === p ? 'fw-bold text-primary' : ''}>{p}</span>
+                                      {t.priority === p && <i className="bi bi-check2 ms-auto text-primary"></i>}
+                                    </div>
+                                  ))}
+                                </div>
+                              </SmartPopover>
+                            </td>
+
+                            {/* CATEGORIA */}
+                            <td className="border-bottom border-secondary border-opacity-10">
+                              <span className="badge bg-light text-secondary border border-secondary border-opacity-25 px-2.5 py-1.5 rounded-pill fw-medium" style={{ fontSize: "0.7rem" }}>
+                                <i className="bi bi-tag-fill me-1 text-primary opacity-50"></i>
+                                {t.tag}
+                              </span>
+                            </td>
+
+                            {/* CHECKLIST PROGRESS */}
+                            <td className="border-bottom border-secondary border-opacity-10">
+                              {totalSubtasks === 0 ? (
+                                <span className="text-muted opacity-50" style={{ fontSize: '0.75rem' }}>—</span>
+                              ) : (
+                                <div className="d-flex flex-column gap-1.5" style={{ width: '130px' }}>
+                                  <div className="d-flex justify-content-between align-items-center text-muted fw-bold" style={{ fontSize: '0.68rem' }}>
+                                    <span className="d-flex align-items-center gap-1">
+                                      <i className="bi bi-ui-checks text-secondary"></i> {completedSubtasks}/{totalSubtasks}
+                                    </span>
+                                    <span className={progressPercent === 100 ? 'text-success' : ''}>{progressPercent}%</span>
+                                  </div>
+                                  <div className="progress shadow-none bg-secondary bg-opacity-10 overflow-hidden" style={{ height: "4px", borderRadius: "2px" }}>
+                                    <div
+                                      className={`progress-bar transition-all ${progressPercent === 100 ? 'bg-success' : 'bg-primary'}`}
+                                      style={{ width: `${progressPercent}%` }}
+                                    ></div>
+                                  </div>
+                                </div>
+                              )}
+                            </td>
+
+                            {/* VENCIMENTO */}
+                            <td className="border-bottom border-secondary border-opacity-10">
+                              <div className="d-flex align-items-center gap-1.5 fw-bold" style={{ fontSize: "0.75rem" }}>
+                                {isOverdue ? (
+                                  <span className="badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25 px-2.5 py-1.5 rounded-pill d-flex align-items-center gap-1.5">
+                                    <i className="bi bi-exclamation-triangle-fill"></i> {formatarDataVisual(t.dueDate)}
+                                  </span>
+                                ) : isDueToday ? (
+                                  <span className="badge bg-warning bg-opacity-10 text-dark border border-warning border-opacity-50 px-2.5 py-1.5 rounded-pill d-flex align-items-center gap-1.5">
+                                    <i className="bi bi-clock-fill text-warning"></i> Hoje
+                                  </span>
+                                ) : (
+                                  <span className="text-secondary d-flex align-items-center gap-1.5 bg-light px-2.5 py-1.5 rounded-pill border border-secondary border-opacity-10">
+                                    <i className="bi bi-calendar2-event text-muted"></i> {t.dueDate ? formatarDataVisual(t.dueDate) : "Sem prazo"}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+
+                            {/* EQUIPE (AVATARS) */}
+                            <td className="pe-4 text-end border-bottom border-secondary border-opacity-10">
+                              <div className="d-flex align-items-center justify-content-end">
+                                {t.assignees.length > 0 ? (
+                                  t.assignees.map((user, index) => (
+                                    <div
+                                      key={user.id}
+                                      className="board-avatar shadow-sm border border-2 border-white"
+                                      style={{ width: '28px', height: '28px', fontSize: '0.65rem', marginLeft: index > 0 ? '-10px' : '0' }}
+                                      title={user.name}
+                                    >
+                                      {user.initials}
+                                    </div>
+                                  ))
+                                ) : (
+                                  <div className="rounded-circle bg-light border border-secondary border-opacity-25 d-flex align-items-center justify-content-center text-muted" style={{ width: "28px", height: "28px" }} title="Não atribuído">
+                                    <i className="bi bi-person-dash" style={{ fontSize: "0.8rem" }}></i>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}  
+
+        {/* =======================================================
             VIEW: QUADRO KANBAN (BOARD)
         ======================================================= */}
-{viewMode === "board" && (
+        {viewMode === "board" && (
           <div 
             className="board-container custom-scroll"
             ref={boardContainerRef}
-            
-            // 👇 INTELIGÊNCIA DE ROLAGEM: Só move o quadro se o mouse NÃO estiver rolando os cards de uma coluna
             onWheel={(e) => {
               const target = e.target as HTMLElement;
-              // Se o usuário estiver com o mouse em cima da área de cartões (.kanban-cards), deixa a coluna rolar verticalmente em paz
               if (target.closest('.kanban-cards')) {
                 return; 
               }
-              // Caso contrário, rola o quadro horizontalmente para os lados
               if (boardContainerRef.current && !e.shiftKey && e.deltaY !== 0) {
                 boardContainerRef.current.scrollLeft += e.deltaY;
               }
             }}
-            
-            // 👇 NAVEGAÇÃO 2: Permite "puxar" o quadro clicando no fundo com o mouse
             onMouseDown={(e) => {
               if (!boardContainerRef.current) return;
-              if ((e.target as HTMLElement).closest('.task-card')) return; // Preserva o Drag & Drop dos cards
+              if ((e.target as HTMLElement).closest('.task-card')) return;
               
               setIsDraggingBoard(true);
               setStartX(e.pageX - boardContainerRef.current.offsetLeft);
@@ -3037,7 +3414,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
             }}
           >
             {(() => {
-              // 1. DEFINE QUAIS COLUNAS VÃO APARECER BASEADO NO AGRUPAMENTO
               let columnsToRender: any[] = [];
 
               if (groupBy === "column") {
@@ -3061,7 +3437,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
               }
 
               return columnsToRender.map((col) => {
-                // 2. FILTRA AS TAREFAS PARA A COLUNA CORRETA
                 const colTasks = filteredTasks.filter((t) => {
                   if (groupBy === "column") return t.columnId === col.id;
                   if (groupBy === "priority") return t.priority === col.id;
@@ -3072,12 +3447,10 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                     const today = new Date();
                     today.setHours(0, 0, 0, 0);
 
-                    // Extrai a data sem fuso horário para evitar bugs de dia anterior
                     const [year, month, day] = t.dueDate.split("-").map(Number);
                     const taskDate = new Date(year, month - 1, day);
                     taskDate.setHours(0, 0, 0, 0);
 
-                    // Matemática de diferença de dias
                     const diffTime = taskDate.getTime() - today.getTime();
                     const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
 
@@ -3096,7 +3469,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
 
                 return (
                   <div key={col.id} className="board-column shadow-sm">
-                    {/* Header da Coluna Integrado ao Fundo */}
                     <div
                       className={`p-3 d-flex justify-content-between align-items-center ${isOverloaded ? "bg-danger bg-opacity-10" : "bg-transparent"}`}
                       style={{
@@ -3130,7 +3502,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                       </span>
                     </div>
 
-                    {/* Corpo (Dropzone) */}
                     <div
                       className="kanban-cards custom-scroll"
                       onDragOver={
@@ -3142,10 +3513,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                     >
                       {colTasks.map((task) => {
                         const isCritical = task.priority === "Urgente";
-                        const overdue =
-                          task.dueDate &&
-                          new Date(task.dueDate).getTime() <
-                          new Date().setHours(0, 0, 0, 0);
                         const completedSubtasks = task.subtasks.filter(
                           (s) => s.completed,
                         ).length;
@@ -3170,26 +3537,22 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                             onClick={() => setActiveTask(task)}
                             onContextMenu={(e) => {
                               e.preventDefault();
-
                               const menuWidth = 260;
-                              const menuHeight = 550; // Margem bem maior para cobrir todos os botões
+                              const menuHeight = 550;
                               let x = e.clientX;
                               let y = e.clientY;
 
                               if (x + menuWidth > window.innerWidth) {
                                 x = window.innerWidth - menuWidth - 15;
                               }
-
                               if (y + menuHeight > window.innerHeight) {
                                 y = window.innerHeight - menuHeight - 15;
                               }
-
                               if (y < 15) y = 15;
 
                               setContextMenu({ mouseX: x, mouseY: y, task: task });
                             }}
                           >
-                            {/* Linha Superior: Categoria e Prioridade */}
                             <div className="d-flex justify-content-between align-items-start">
                               <span className="badge bg-white text-secondary border border-secondary border-opacity-25 px-2 py-1 fw-bold shadow-sm" style={{ fontSize: "0.65rem", letterSpacing: "0.5px" }}>
                                 {task.tag}
@@ -3197,18 +3560,12 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                               {groupBy === "column" && getPriorityBadge(task.priority)}
                             </div>
 
-                            {/* Título Principal */}
                             <h6 className="card-title fw-bold text-dark mb-0 lh-base mt-2" style={{ fontSize: "0.9rem" }}>
                               {task.title}
                             </h6>
 
-                            {/* Rodapé: Informações Secundárias e Indicadores */}
                             <div className="d-flex flex-column gap-2 mt-2 pt-3 border-top border-secondary border-opacity-10">
-
-                              {/* 1. Linha de Indicadores Interativos (Anti-Bubbling e Pendências) */}
                               <div className="d-flex align-items-center gap-2">
-
-                                {/* POPOVER: CHECKLIST (SÓ PENDÊNCIAS COM DETALHES) */}
                                 {task.subtasks.length > 0 && (
                                   <SmartPopover
                                     isOpen={activePopover?.taskId === task.id && activePopover?.type === 'checklist'}
@@ -3231,15 +3588,12 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                     <div
                                       className="bg-white border border-secondary border-opacity-25 rounded-4 shadow-lg p-3"
                                       style={{ width: '320px', zIndex: 1100, animation: 'slideDownControl 0.2s ease-out', cursor: 'default' }}
-                                      /* Bloqueio correto: Deixa o clique interno funcionar, mas não vaza pro Card */
                                       onClick={e => e.stopPropagation()}
                                       onMouseDown={e => e.stopPropagation()}
                                       onMouseUp={e => e.stopPropagation()}
                                     >
                                       <h6 className="fw-bold text-dark small mb-3 border-bottom pb-2 d-flex align-items-center"><div className="bg-primary bg-opacity-10 text-primary rounded d-flex align-items-center justify-content-center me-2" style={{ width: '24px', height: '24px' }}><i className="bi bi-ui-checks"></i></div> Pendências</h6>
                                       <div className="d-flex flex-column gap-2 custom-scroll" style={{ maxHeight: '220px', overflowY: 'auto', paddingRight: '4px' }}>
-
-                                        {/* Renderiza apenas os itens NÃO concluídos */}
                                         {task.subtasks.filter(sub => !sub.completed).length === 0 ? (
                                           <div className="text-center p-3 bg-success bg-opacity-10 rounded-3 border border-success border-opacity-25">
                                             <i className="bi bi-check-circle-fill text-success fs-4 mb-1 d-block"></i>
@@ -3256,18 +3610,14 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                                 handleUpdateTask(updatedTask);
                                               }}
                                             >
-                                              {/* Checkbox e Título */}
                                               <div className="d-flex align-items-start gap-2">
                                                 <i className="bi bi-square text-secondary opacity-50 fs-5 mt-n1 transition-all hover-text-success"></i>
                                                 <span className="fw-bold text-dark" style={{ fontSize: '0.80rem', lineHeight: '1.2' }}>{sub.title}</span>
                                               </div>
 
-                                              {/* Nova Linha: Responsável e Criticidade */}
                                               <div className="d-flex align-items-center gap-3 ms-4 ps-1 mt-1">
-
-                                                {/* Responsável da Subtarefa */}
                                                 {sub.assignee ? (
-                                                  <div className="d-flex align-items-center gap-1 text-secondary fw-medium" style={{ fontSize: '0.65rem' }} title="Responsável">
+                                                  <div className="d-flex align-items-center gap-1 text-secondary fw-medium" style={{ fontSize: '0.65rem' }}>
                                                     <div className="rounded-circle d-flex align-items-center justify-content-center text-white" style={{ backgroundColor: '#1e293b', width: '16px', height: '16px', fontSize: '0.5rem' }}>{sub.assignee.initials}</div>
                                                     {sub.assignee.name.split(' ')[0]}
                                                   </div>
@@ -3277,24 +3627,20 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                                   </div>
                                                 )}
 
-                                                {/* Prioridade da Subtarefa */}
                                                 {sub.priority && sub.priority !== 'Baixa' && (
-                                                  <div className="d-flex align-items-center gap-1 fw-bold" style={{ fontSize: '0.65rem', color: getPriorityIconColor(sub.priority) }} title="Prioridade">
+                                                  <div className="d-flex align-items-center gap-1 fw-bold" style={{ fontSize: '0.65rem', color: getPriorityIconColor(sub.priority) }}>
                                                     <i className="bi bi-flag-fill"></i> {sub.priority}
                                                   </div>
                                                 )}
-
                                               </div>
                                             </div>
                                           ))
                                         )}
-
                                       </div>
                                     </div>
                                   </SmartPopover>
                                 )}
 
-                                {/* POPOVER: COMENTÁRIOS (LEITURA E ESCRITA RÁPIDA) */}
                                 <SmartPopover
                                   isOpen={activePopover?.taskId === task.id && activePopover?.type === 'comments'}
                                   onClose={() => { setActivePopover(null); setQuickComment(""); }}
@@ -3310,7 +3656,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                         } else {
                                           setActivePopover({ taskId: task.id, type: 'comments' });
                                           setQuickComment("");
-                                          setPopoverTab('comments'); // Garante que abre sempre na aba de comentários
+                                          setPopoverTab('comments');
                                         }
                                       }}
                                     >
@@ -3326,7 +3672,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                     onMouseDown={e => e.stopPropagation()}
                                     onMouseUp={e => e.stopPropagation()}
                                   >
-                                    {/* CABEÇALHO COM ABAS */}
                                     <div className="bg-white px-2 py-2 border-bottom d-flex align-items-center justify-content-center shadow-sm z-1 gap-1">
                                       <button
                                         className={`btn btn-sm rounded-pill fw-bold transition-all flex-grow-1 ${popoverTab === 'comments' ? 'bg-primary text-white shadow-sm' : 'bg-transparent text-muted hover-bg-light'}`}
@@ -3344,7 +3689,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                       </button>
                                     </div>
 
-                                    {/* CORPO DO POPOVER (Mapeamento Dinâmico) */}
                                     <div
                                       className="d-flex flex-column-reverse gap-2 p-3 custom-scroll"
                                       style={{ maxHeight: '320px', overflowY: 'auto' }}
@@ -3358,22 +3702,16 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                         task.comments
                                           .filter(c => popoverTab === 'comments' ? !c.isSystem : c.isSystem)
                                           .slice().reverse().map(c => {
-
                                             if (c.isSystem) {
-                                              /* ==========================================
-                                                 LAYOUT DO HISTÓRICO RÁPIDO (COM SELOS)
-                                              ========================================== */
                                               let sysIcon = "bi-arrow-right-short"; let sysColor = "text-secondary";
                                               let contextBadge = null;
 
-                                              // 1. Identifica o Contexto (Card ou Subtarefa)
                                               if (c.text.includes("subtarefa") || c.text.includes("item")) {
                                                 contextBadge = <span className="badge bg-light text-secondary border border-secondary border-opacity-25 rounded-pill me-1 shadow-sm" style={{ fontSize: '0.55rem' }}><i className="bi bi-ui-checks"></i> Sub</span>;
                                               } else if (!c.text.includes("criou a tarefa operacional")) {
                                                 contextBadge = <span className="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25 rounded-pill me-1 shadow-sm" style={{ fontSize: '0.55rem' }}><i className="bi bi-card-heading"></i> Card</span>;
                                               }
 
-                                              // 2. Identifica as Cores e Ícones
                                               if (c.text.includes("concluíd")) { sysIcon = "bi-check2-circle"; sysColor = "text-success"; }
                                               else if (c.text.includes("pendente")) { sysIcon = "bi-circle"; sysColor = "text-warning"; }
                                               else if (c.text.includes("prioridade")) {
@@ -3406,9 +3744,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                                 </div>
                                               );
                                             } else {
-                                              /* ==========================================
-                                                 LAYOUT DO COMENTÁRIO HUMANO
-                                              ========================================== */
                                               return (
                                                 <div key={c.id} className="d-flex flex-column mt-2 bg-white p-2 rounded-3 border border-secondary border-opacity-10 shadow-sm">
                                                   <div className="d-flex justify-content-between align-items-center mb-1">
@@ -3420,7 +3755,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                                   </div>
                                                   <div className="text-dark px-1 pb-1" style={{ fontSize: '0.85rem', lineHeight: '1.3' }}>{c.text}</div>
 
-                                                  {/* Botão de Visto Interativo */}
                                                   <div className="d-flex justify-content-end border-top pt-1 mt-1">
                                                     <div
                                                       className="position-relative d-inline-block"
@@ -3448,7 +3782,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                                         {c.reactions && c.reactions.includes(loggedUser.name) ? 'Desmarcar visto' : 'Marcar visto'}
                                                       </button>
 
-                                                      {/* Balão Flutuante Renderizado Via Estado */}
                                                       {hoveredReactionId === c.id && c.reactions && c.reactions.length > 0 && (
                                                         <div
                                                           className="position-absolute shadow-lg"
@@ -3480,7 +3813,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                       )}
                                     </div>
 
-                                    {/* RODAPÉ: Responder Rápido (Somente visível na aba Comentários) */}
                                     {popoverTab === 'comments' && (
                                       <div className="p-2 border-top bg-white z-1 shadow-sm">
                                         <div className="d-flex gap-2">
@@ -3537,7 +3869,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                   </div>
                                 </SmartPopover>
 
-                                {/* POPOVER: ANEXOS RÁPIDOS */}
                                 {task.attachments.length > 0 && (
                                   <SmartPopover
                                     isOpen={activePopover?.taskId === task.id && activePopover?.type === 'attachments'}
@@ -3618,11 +3949,8 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                 )}
                               </div>
 
-                              {/* 2. Linha de Prazos e Responsáveis */}
                               <div className="d-flex justify-content-between align-items-center">
                                 <div className="d-flex justify-content-between align-items-center mt-1 w-100">
-
-                                  {/* Prazos (Fica na Esquerda) */}
                                   <div className="d-flex align-items-center">
                                     {task.dueDate && (
                                       <span className="fw-bold d-flex align-items-center px-2 py-1 rounded shadow-sm transition-all text-muted bg-white border border-secondary border-opacity-25" style={{ fontSize: "0.65rem" }}>
@@ -3632,7 +3960,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                     )}
                                   </div>
 
-                                  {/* Responsáveis (Forçados para a Direita com 'ms-auto') */}
                                   <div className="d-flex align-items-center ms-auto">
                                     {task.assignees.length > 0 ? (
                                       task.assignees.map((user) => {
@@ -3646,7 +3973,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                           >
                                             {user.initials}
 
-                                            {/* Tooltip Flutuante Blindado do Avatar */}
                                             {hoveredAvatar === avatarKey && (
                                               <div
                                                 className="position-absolute shadow-lg d-flex align-items-center gap-2"
@@ -3687,7 +4013,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                   </div>
                                 </div>
                               </div>
-
                             </div>
                           </div>
                         );
@@ -3700,7 +4025,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
           </div>
         )}
 
-        {/* MODAL DE CRIAÇÃO (MODERNO E COMPLETO) */}
         {showModalNew && (
           <div
             style={{
@@ -3778,8 +4102,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                         className="text-muted fw-bold mb-2 text-uppercase"
                         style={{ fontSize: "0.75rem", letterSpacing: "0.5px" }}
                       >
-                        <i className="bi bi-tags-fill me-1 text-secondary"></i>{" "}
-                        Categoria
+                        <i className="bi bi-tags-fill me-1 text-secondary"></i> Categoria
                       </label>
                       <div className="d-flex flex-wrap gap-2">
                         {["Processo", "Dispositivo", "Melhoria", "Rotina"].map(
@@ -3804,8 +4127,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                         className="text-muted fw-bold mb-2 text-uppercase"
                         style={{ fontSize: "0.75rem", letterSpacing: "0.5px" }}
                       >
-                        <i className="bi bi-flag-fill me-1 text-secondary"></i>{" "}
-                        Prioridade
+                        <i className="bi bi-flag-fill me-1 text-secondary"></i> Prioridade
                       </label>
                       <div className="d-flex flex-wrap gap-2">
                         {["Baixa", "Média", "Alta", "Urgente"].map((p) => {
@@ -3832,8 +4154,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                         className="text-muted fw-bold mb-2 text-uppercase"
                         style={{ fontSize: "0.75rem", letterSpacing: "0.5px" }}
                       >
-                        <i className="bi bi-person-fill me-1 text-secondary"></i>{" "}
-                        Responsável
+                        <i className="bi bi-person-fill me-1 text-secondary"></i> Responsável
                       </label>
                       <SmartPopover
                         isOpen={openNewTaskAssignee}
@@ -3848,8 +4169,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                           >
                             {newTask.assigneeId === "" ? (
                               <span className="text-muted small fw-bold">
-                                <i className="bi bi-person-plus me-2 text-primary"></i>{" "}
-                                Atribuir membro...
+                                <i className="bi bi-person-plus me-2 text-primary"></i> Atribuir membro...
                               </span>
                             ) : (
                               allUsers
@@ -3897,8 +4217,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                               setOpenNewTaskAssignee(false);
                             }}
                           >
-                            <i className="bi bi-dash-circle me-2"></i> Não
-                            atribuído
+                            <i className="bi bi-dash-circle me-2"></i> Não atribuído
                           </div>
                           {allUsers.map((u) => {
                             const isSelected = newTask.assigneeId === u.id;
@@ -3946,8 +4265,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                         className="text-muted fw-bold mb-2 text-uppercase"
                         style={{ fontSize: "0.75rem", letterSpacing: "0.5px" }}
                       >
-                        <i className="bi bi-calendar-event-fill me-1 text-secondary"></i>{" "}
-                        Prazo de Conclusão
+                        <i className="bi bi-calendar-event-fill me-1 text-secondary"></i> Prazo de Conclusão
                       </label>
                       <SmartPopover
                         isOpen={openNewTaskDatePicker}
@@ -3985,8 +4303,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                       className="text-muted fw-bold mb-2 text-uppercase"
                       style={{ fontSize: "0.75rem", letterSpacing: "0.5px" }}
                     >
-                      <i className="bi bi-justify-left me-1 text-secondary"></i>{" "}
-                      Descrição (Opcional)
+                      <i className="bi bi-justify-left me-1 text-secondary"></i> Descrição (Opcional)
                     </label>
                     <textarea
                       className="form-control shadow-sm border border-secondary border-opacity-25 focus-within-border-primary rounded-3 custom-scroll p-3 text-dark"
@@ -3995,7 +4312,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                       onChange={(e) =>
                         setNewTask({ ...newTask, description: e.target.value })
                       }
-                      placeholder="Adicione escopo, motivo ou detalhes adicionais (pode ser preenchido depois)..."
+                      placeholder="Adicione escopo, motivo ou detalhes..."
                       style={{ backgroundColor: "#fff", fontSize: "0.95rem" }}
                     />
                   </div>
@@ -4028,8 +4345,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
           </div>
         )}
 
-        {/* MODAL PRINCIPAL DE EDIÇÃO DA TAREFA */}
-        {/* MODAL PRINCIPAL DE EDIÇÃO DA TAREFA */}
         {activeTask && (
           <TaskModal
             task={activeTask}
@@ -4040,13 +4355,10 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
             onUpdate={handleUpdateTask}
             onDelete={handleDeleteTask}
             showToast={showToast}
-            onViewAttachment={setViewingFile} // <--- AQUI CONECTAMOS O MODAL
+            onViewAttachment={setViewingFile}
           />
         )}
 
-        {/* =======================================================
-            MENU DE CONTEXTO (BOTÃO DIREITO NO CARD)
-        ======================================================= */}
         {contextMenu && (
           <div
             style={{ position: "fixed", inset: 0, zIndex: 1060 }}
@@ -4066,7 +4378,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
               }}
               onClick={(e) => e.stopPropagation()}
             >
-              {/* Header do Menu */}
               <div className="px-3 pb-2 mb-1 border-bottom d-flex flex-column">
                 <span className="fw-bold text-dark text-truncate" style={{ fontSize: '0.85rem' }}>
                   {contextMenu.task.title}
@@ -4074,7 +4385,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 <span className="text-primary fw-bold" style={{ fontSize: '0.65rem' }}>AÇÕES RÁPIDAS</span>
               </div>
 
-              {/* 1. ABRIR CARD */}
               <div
                 className="dropdown-item-pill d-flex align-items-center gap-2 mt-1"
                 onClick={() => { setActiveTask(contextMenu.task); setContextMenu(null); }}
@@ -4082,7 +4392,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 <i className="bi bi-arrows-angle-expand text-muted"></i> Abrir Detalhes da Tarefa
               </div>
 
-              {/* 2. ATRIBUIR A MIM */}
               <div
                 className="dropdown-item-pill d-flex align-items-center gap-2"
                 onClick={() => {
@@ -4110,7 +4419,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
 
               <hr className="my-1 opacity-10" />
 
-              {/* 3. MOVER PARA COLUNA */}
               <div className="px-3 py-1 mt-1 text-muted fw-bold" style={{ fontSize: '0.65rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                 Mover para a etapa
               </div>
@@ -4150,7 +4458,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
 
               <hr className="my-1 opacity-10" />
 
-              {/* 4. PRIORIDADE RÁPIDA */}
               <div className="px-3 py-1 mt-1 text-muted fw-bold" style={{ fontSize: '0.65rem', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                 Ajustar Prioridade
               </div>
@@ -4186,25 +4493,20 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
 
               <hr className="my-1 opacity-10" />
 
-              {/* 5. EXCLUIR TAREFA (O Botão Voltou!) */}
               <div
                 className="dropdown-item-pill d-flex align-items-center gap-2 mt-1 text-danger hover-text-danger transition-all mx-2"
                 style={{ backgroundColor: 'rgba(239, 68, 68, 0.05)' }}
                 onClick={() => {
-                  setTaskToDelete(contextMenu.task); // Abre o Modal
-                  setContextMenu(null); // Fecha este menu
+                  setTaskToDelete(contextMenu.task);
+                  setContextMenu(null);
                 }}
               >
                 <i className="bi bi-trash3-fill"></i> Excluir Tarefa
               </div>
-
             </div>
           </div>
         )}
 
-        {/* =======================================================
-            MODAL DE CONFIRMAÇÃO (EXCLUSÃO) - AGORA FORA DO MENU!
-        ======================================================= */}
         {taskToDelete && (
           <div
             style={{
@@ -4224,7 +4526,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
               style={{ width: "90%", maxWidth: "420px", animation: "slideDownControl 0.2s ease-out" }}
               onClick={(e) => e.stopPropagation()}
             >
-              {/* Cabeçalho Vermelho (Perigo) */}
               <div className="bg-danger bg-opacity-10 px-4 py-3 border-bottom border-danger border-opacity-25 d-flex align-items-center gap-3">
                 <div className="bg-danger text-white rounded-circle d-flex align-items-center justify-content-center shadow-sm" style={{ width: '40px', height: '40px' }}>
                   <i className="bi bi-exclamation-triangle-fill fs-5"></i>
@@ -4235,7 +4536,6 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 </div>
               </div>
 
-              {/* Corpo da Mensagem */}
               <div className="p-4">
                 <p className="text-dark mb-1" style={{ fontSize: '0.95rem' }}>
                   Tem certeza que deseja excluir permanentemente a tarefa:
@@ -4245,11 +4545,10 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 </p>
                 <p className="text-muted small mb-0">
                   <i className="bi bi-info-circle me-1"></i>
-                  Todos os arquivos anexados, histórico de atividades e checklists vinculados serão apagados do banco de dados.
+                  Todos os arquivos anexados, histórico de atividades e checklists vinculados serão apagados.
                 </p>
               </div>
 
-              {/* Rodapé de Ações */}
               <div className="bg-light px-4 py-3 border-top d-flex justify-content-end gap-2">
                 <button
                   className="btn bg-white border border-secondary border-opacity-25 text-dark fw-bold px-4 shadow-sm transition-all hover-bg-light"
@@ -4272,13 +4571,11 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
           </div>
         )}
 
-        {/* TELA DE VISUALIZAÇÃO DE ARQUIVOS INTERNA (OVERLAY) */}
         {viewingFile && (
           <div
             className="position-fixed top-0 start-0 w-100 h-100 d-flex flex-column"
             style={{ zIndex: 9999, backgroundColor: '#0f172a', animation: 'fadeIn 0.2s ease-out' }}
           >
-            {/* Cabeçalho do Visualizador */}
             <div className="d-flex align-items-center justify-content-between p-3 border-bottom border-light border-opacity-10 bg-dark text-white shadow-sm">
               <div className="d-flex align-items-center gap-3">
                 <button
@@ -4306,13 +4603,11 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
               </a>
             </div>
 
-            {/* Corpo do Visualizador */}
             <div
               className="flex-grow-1 overflow-hidden d-flex justify-content-center align-items-center position-relative"
               style={{ cursor: isDraggingImage ? 'grabbing' : 'grab' }}
               onWheel={(e) => {
                 if (viewingFile && /\.(jpg|jpeg|png|gif|webp)$/i.test(viewingFile.name)) {
-                  // Captura o scroll do mouse para dar zoom in/out
                   const zoomChange = e.deltaY > 0 ? 0.9 : 1.1;
                   handleZoom(zoomChange);
                 }
@@ -4342,11 +4637,10 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                       borderRadius: '8px',
                       boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)',
                       transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoomScale})`,
-                      transition: isDraggingImage ? 'none' : 'transform 0.1s ease-out' // Suaviza o scroll, mas trava no arrasto
+                      transition: isDraggingImage ? 'none' : 'transform 0.1s ease-out'
                     }}
                   />
 
-                  {/* Barra de Ferramentas Flutuante de Zoom */}
                   <div className="position-absolute bottom-0 start-50 translate-middle-x mb-4 d-flex align-items-center gap-2 bg-dark bg-opacity-75 p-2 rounded-pill shadow-lg border border-secondary border-opacity-50" style={{ zIndex: 10 }}>
                     <button className="btn btn-sm btn-outline-light rounded-circle d-flex align-items-center justify-content-center border-0" style={{ width: '36px', height: '36px' }} onClick={(e) => { e.stopPropagation(); handleZoom(0.8); }} title="Reduzir">
                       <i className="bi bi-dash-lg"></i>
@@ -4373,11 +4667,9 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
               )}
             </div>
           </div>
-
         )}
 
       </div>
     </>
   );
 };
-
