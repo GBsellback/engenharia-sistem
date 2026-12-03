@@ -11,6 +11,7 @@ import { Kanban, User } from './pages/Kanban';
 import { Compras } from './pages/Compras';
 import { MelhoriasProcesso } from './pages/MelhoriasProcesso';
 import { ProjetosMelhoria } from './pages/ProjetosMelhoria';
+import { ContextMenuProvider } from './components/ContextMenu';
 
 
 // Componente App Principal
@@ -284,49 +285,50 @@ export default function App() {
   // =======================================================
   return (
     <BrowserRouter>
-      <div
-        className="d-flex flex h-screen w-screen overflow-hidden bg-slate-50"
-        style={{ height: '100vh', width: '100vw', overflow: 'hidden', backgroundColor: '#f8fafc' }}
-      >
-        {toasterElement}
-
-        {/* Com a atualização para receber o onUpdateUser */}
-        <Sidebar
-          loggedUser={loggedUser}
-          onUpdateUser={(updatedUser: any) =>
-            setLoggedUser(
-              updatedUser
-                ? { ...updatedUser, avatarUrl: updatedUser.avatarUrl ?? '' }
-                : null
-            )
-          }
-        />
-
-        <main
-          className="flex-grow-1 d-flex flex-column flex-1 min-w-0 flex flex-col h-full overflow-x-hidden transition-all duration-300 ease-in-out"
-          style={{
-            flex: 1,
-            minWidth: 0,
-            maxWidth: '100%',
-            height: '100vh',
-            overflowX: 'hidden',
-            overflowY: 'auto',
-            backgroundColor: '#f8fafc',
-            transition: 'all 0.3s ease-in-out',
-          }}
+      <ContextMenuProvider>
+        <div
+          className="d-flex flex h-screen w-screen overflow-hidden bg-slate-50"
+          style={{ height: '100vh', width: '100vw', overflow: 'hidden', backgroundColor: '#f8fafc' }}
         >
-          <Routes>
-            <Route path="/" element={<Navigate to="/kanban" replace />} />
-            <Route path="/kanban" element={<Kanban loggedUser={loggedUser} />} />
-            <Route path="/gabaritos" element={<Gabaritos />} />
-            <Route path="/indicadores" element={<Indicadores />} />
-            <Route path="/compras" element={<Compras />} />
-            <Route path="/melhorias-processo" element={<MelhoriasProcesso />} />
-            <Route path="/projetos-melhoria" element={<ProjetosMelhoria />} />
-            <Route path="*" element={<Navigate to="/kanban" replace />} />
-          </Routes>
-        </main>
-      </div>
+          {toasterElement}
+
+          <Sidebar
+            loggedUser={loggedUser}
+            onUpdateUser={(updatedUser: any) =>
+              setLoggedUser(
+                updatedUser
+                  ? { ...updatedUser, avatarUrl: updatedUser.avatarUrl ?? '' }
+                  : null
+              )
+            }
+          />
+
+          <main
+            className="flex-grow-1 d-flex flex-column flex-1 min-w-0 flex flex-col h-full overflow-x-hidden transition-all duration-300 ease-in-out"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              maxWidth: '100%',
+              height: '100vh',
+              overflowX: 'hidden',
+              overflowY: 'auto',
+              backgroundColor: '#f8fafc',
+              transition: 'all 0.3s ease-in-out',
+            }}
+          >
+            <Routes>
+              <Route path="/" element={<Navigate to="/kanban" replace />} />
+              <Route path="/kanban" element={<Kanban loggedUser={loggedUser} />} />
+              <Route path="/gabaritos" element={<Gabaritos />} />
+              <Route path="/indicadores" element={<Indicadores />} />
+              <Route path="/compras" element={<Compras />} />
+              <Route path="/melhorias-processo" element={<MelhoriasProcesso />} />
+              <Route path="/projetos-melhoria" element={<ProjetosMelhoria />} />
+              <Route path="*" element={<Navigate to="/kanban" replace />} />
+            </Routes>
+          </main>
+        </div>
+      </ContextMenuProvider>
     </BrowserRouter>
   );
 }

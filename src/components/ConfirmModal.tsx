@@ -63,18 +63,19 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
   return createPortal(
     <div
-      className="confirm-modal-backdrop"
+      className="confirm-modal-backdrop app-modal-overlay"
       style={{
         position: 'fixed',
         inset: 0,
         backgroundColor: 'rgba(15, 23, 42, 0.65)',
         backdropFilter: 'blur(6px)',
         WebkitBackdropFilter: 'blur(6px)',
-        zIndex: 9999,
+        zIndex: 10050,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '1rem',
+        padding: '16px',
+        boxSizing: 'border-box',
         animation: 'fadeInBackdrop 0.18s ease-out'
       }}
       onClick={(e) => {
@@ -84,17 +85,21 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       }}
     >
       <div
-        className="card border-0 shadow-lg rounded-4 overflow-hidden"
+        className="card border-0 shadow-lg rounded-4 overflow-hidden app-adaptive-modal"
         style={{
-          width: '100%',
+          width: 'min(94vw, 430px)',
           maxWidth: '430px',
+          maxHeight: 'calc(100dvh - 32px)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
           backgroundColor: '#ffffff',
           boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
           animation: 'scaleInDialog 0.2s cubic-bezier(0.16, 1, 0.3, 1)'
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="p-4">
+        <div className="p-4 app-modal-body app-modal-scroll" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
           <div className="d-flex align-items-start gap-3">
             {/* Ícone */}
             <div
@@ -123,8 +128,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
         {/* Rodapé de Ações */}
         <div
-          className="px-4 py-3 bg-light border-top d-flex justify-content-end align-items-center gap-2"
-          style={{ borderColor: '#f1f5f9' }}
+          className="px-4 py-3 bg-light border-top d-flex justify-content-end align-items-center gap-2 app-modal-footer flex-shrink-0"
+          style={{ borderColor: '#f1f5f9', flexShrink: 0 }}
         >
           <button
             type="button"

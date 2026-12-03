@@ -15,10 +15,13 @@ import {
 import toast from 'react-hot-toast';
 import { SlidingTabs } from '../components/SlidingTabs';
 import { ModalWrapper } from '../components/ModalWrapper';
+import { useContextMenu } from '../components/ContextMenuContext';
+import './Indicadores.css';
 
 const CUSTO_HORA_ENGENHARIA = 60 * 1.4; // R$ 84,00/h (padrão oficial do backend)
 const MESES_ABV = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 const MESES_COMPLETOS = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
+const pluralize = (count: number, singular: string, plural: string): string => `${count} ${count === 1 ? singular : plural}`;
 
 type ModuloBI = 'kanban' | 'gabaritos' | 'compras_ops' | 'melhorias' | 'infra';
 type ModoPeriodo = 'all' | 'year' | 'month';
@@ -45,6 +48,7 @@ interface KanbanCommentRaw {
   text: string;
   time: string;
   isSystem?: boolean;
+  completionDate?: string;
 }
 
 interface KanbanTaskRaw {
@@ -86,6 +90,8 @@ interface KanbanRotinaLogRaw {
 }
 
 interface AlteracaoGabaritoRaw {
+  id?: number | string;
+  gabarito_id?: number | string;
   revisao: string;
   motivo: string;
   data: string;
@@ -103,12 +109,13 @@ interface GabaritoRaw {
   nome: string;
   conjunto: string;
   ref_conjunto: string;
+  modelo_maquina?: string | null;
+  codigo_contabil?: string | null;
   data_criacao: string;
   data_conclusao?: string | null;
   status_atual: string;
   tamanho: string;
   qtd: number;
-  horas: number;
   mp_custo_transformacao: number;
   valor_total: number;
   custo_base_total: number;
@@ -116,7 +123,8 @@ interface GabaritoRaw {
   custo_manutencoes_total: number;
   horas_projeto: number;
   horas_cadastro: number;
-  horas_execucao: number;
+  horas_montagem: number;
+  horas_total: number;
   lista_alteracoes?: AlteracaoGabaritoRaw[];
   historico?: Array<{ status: string; data: string }>;
 }
@@ -129,7 +137,6 @@ interface CompraRaw {
   setor_destino: string | null;
   data_envio_aprovacao: string | null;
   data_aprovacao: string | null;
-  oc_recebida: string | null;
   data_oc_recebida: string | null;
   data_conclusao?: string | null;
   updated_at?: string | null;
@@ -174,10 +181,11 @@ interface ProjetoInfraRaw {
   descricao: string;
   status_atual: string;
   custo_material: number;
-  horas: number;
+  custo_mao_obra: number;
   horas_projeto: number;
   horas_cadastro: number;
-  horas_execucao: number;
+  horas_montagem: number;
+  horas_total: number;
   valor_imobilizado: number;
   data_criacao: string;
   data_conclusao?: string | null;
@@ -195,7 +203,17 @@ interface DrilldownRow {
   data: string;
   status: string;
   statusColor: string;
+  kanbanTaskId?: string;
+  checklistTotal?: number;
+  checklistCompleted?: number;
+  priority?: string;
+  dueDateState?: 'overdue' | 'today' | 'upcoming' | 'neutral' | 'none';
+  dueDateLabel?: string;
+  daysOverdue?: number;
 }
+
+type DrilldownTipo = 'completed' | 'wip' | 'checklists' | 'overdue';
+type DrilldownQuickFilter = 'all' | 'overdue' | 'highPriority';
 
 interface DrilldownState {
   titulo: string;
@@ -203,6 +221,7 @@ interface DrilldownState {
   resumoBadge: string;
   rotaModulo: string;
   labelBotaoModulo: string;
+  tipo?: DrilldownTipo;
   colunas: {
     codigo: string;
     titulo: string;
@@ -224,9 +243,15 @@ const parseSystemDate = (raw?: string | null, anoReferencia?: number): Date | nu
     const month = Number(logMatch[2]);
     const hours = Number(logMatch[3]);
     const minutes = Number(logMatch[4]);
-    const year = anoReferencia || new Date().getFullYear();
+    if (!anoReferencia) return null;
+    const year = anoReferencia;
     const dt = new Date(year, month - 1, day, hours, minutes, 0);
-    return isNaN(dt.getTime()) ? null : dt;
+    return !isNaN(dt.getTime()) &&
+      dt.getFullYear() === year &&
+      dt.getMonth() === month - 1 &&
+      dt.getDate() === day
+      ? dt
+      : null;
   }
 
   // Formato DD/MM/YYYY (usado por /api/gabaritos)
@@ -236,21 +261,66 @@ const parseSystemDate = (raw?: string | null, anoReferencia?: number): Date | nu
     const month = Number(brMatch[2]);
     const year = Number(brMatch[3]);
     const dt = new Date(year, month - 1, day, 12, 0, 0);
-    return isNaN(dt.getTime()) ? null : dt;
+    return !isNaN(dt.getTime()) &&
+      dt.getFullYear() === year &&
+      dt.getMonth() === month - 1 &&
+      dt.getDate() === day
+      ? dt
+      : null;
   }
 
   // Formato YYYY-MM-DD ou ISO timestamp
-  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
-  if (isoMatch) {
-    const year = Number(isoMatch[1]);
-    const month = Number(isoMatch[2]);
-    const day = Number(isoMatch[3]);
+  const isoDateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (isoDateOnly) {
+    const year = Number(isoDateOnly[1]);
+    const month = Number(isoDateOnly[2]);
+    const day = Number(isoDateOnly[3]);
     const dt = new Date(year, month - 1, day, 12, 0, 0);
-    return isNaN(dt.getTime()) ? null : dt;
+    return !isNaN(dt.getTime()) &&
+      dt.getFullYear() === year &&
+      dt.getMonth() === month - 1 &&
+      dt.getDate() === day
+      ? dt
+      : null;
   }
 
-  const fallback = new Date(trimmed);
-  return isNaN(fallback.getTime()) ? null : fallback;
+  // ISO timestamp com timezone explícito (Z ou ±HH:mm): preservar data pura (00:00Z / 03:00Z) ou converter hora real para local
+  const isoWithTz = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})$/.exec(trimmed);
+  if (isoWithTz) {
+    const year = Number(isoWithTz[1]);
+    const month = Number(isoWithTz[2]);
+    const day = Number(isoWithTz[3]);
+    const hh = Number(isoWithTz[4]);
+    const mm = Number(isoWithTz[5]);
+    const ss = Number(isoWithTz[6]);
+    const tz = isoWithTz[7];
+    if (tz === 'Z' && mm === 0 && ss === 0 && (hh === 0 || hh === 3)) {
+      const dt = new Date(year, month - 1, day, 12, 0, 0);
+      return !isNaN(dt.getTime()) ? dt : null;
+    }
+    const dt = new Date(trimmed);
+    return !isNaN(dt.getTime()) ? dt : null;
+  }
+
+  // DATETIME local sem timezone (YYYY-MM-DD HH:mm:ss ou YYYY-MM-DDTHH:mm:ss)
+  const isoLocal = /^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}):(\d{2})(?::(\d{2}))?/.exec(trimmed);
+  if (isoLocal) {
+    const year = Number(isoLocal[1]);
+    const month = Number(isoLocal[2]);
+    const day = Number(isoLocal[3]);
+    const hh = Number(isoLocal[4]);
+    const mm = Number(isoLocal[5]);
+    const ss = Number(isoLocal[6] || 0);
+    const dt = new Date(year, month - 1, day, hh, mm, ss);
+    return !isNaN(dt.getTime()) &&
+      dt.getFullYear() === year &&
+      dt.getMonth() === month - 1 &&
+      dt.getDate() === day
+      ? dt
+      : null;
+  }
+
+  return null;
 };
 
 const formatDateBR = (raw?: string | null): string => {
@@ -273,70 +343,134 @@ const getDataConclusaoGabarito = (g: GabaritoRaw): string | null => {
     .reverse()
     .find(h => h.status === 'Concluído' || h.status === 'Liberado');
   if (histConcluido?.data?.trim()) return histConcluido.data.trim();
-  return g.data_criacao || null;
+  return null;
 };
 
 const getDataConclusaoAlteracao = (a: AlteracaoGabaritoRaw): string | null => {
-  if (a.status !== 'Concluído' && a.status !== 'Liberado') return null;
-  return a.data_conclusao?.trim() || a.data || null;
+  if (!['concluido', 'liberado'].includes(normalizeStatusKey(a.status))) return null;
+  return a.data_conclusao?.trim() || a.data?.trim() || null;
+};
+
+const normalizeStatusKey = (status?: string | null): string =>
+  String(status || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+
+const normalizarTagKanban = (t: KanbanTaskRaw): 'Processo' | 'Dispositivo' | 'Melhoria' | 'Layout' | 'Rotina' => {
+  if (Boolean(t.is_rotina) || t.columnId === 'rotinas' || t.tag === 'Rotina') return 'Rotina';
+  if (t.tag === 'Dispositivo') return 'Dispositivo';
+  if (t.tag === 'Melhoria') return 'Melhoria';
+  if (t.tag === 'Layout') return 'Layout';
+  return 'Processo';
+};
+
+const isCompraConcluida = (status?: string | null): boolean =>
+  ['concluida', 'concluido', 'entregue', 'finalizada', 'finalizado'].includes(normalizeStatusKey(status));
+
+const isCompraCancelada = (status?: string | null): boolean =>
+  ['cancelada', 'cancelado'].includes(normalizeStatusKey(status));
+
+const normalizeCompraStatus = (status?: string | null): string => {
+  const key = normalizeStatusKey(status);
+  if (key === 'pendente') return 'Pendente';
+  if (key === 'em aprovacao') return 'Em Aprovação';
+  if (key === 'aprovado' || key === 'aprovada') return 'Aprovada';
+  if (key === 'comprado' || key === 'comprada') return 'Comprada';
+  if (key === 'entregue') return 'Entregue';
+  if (key === 'finalizado' || key === 'finalizada') return 'Finalizada';
+  if (key === 'concluido' || key === 'concluida') return 'Concluída';
+  if (key === 'cancelado' || key === 'cancelada') return 'Cancelada';
+  return String(status || '').trim() || 'Pendente';
+};
+
+const isOpCancelada = (status?: string | null): boolean =>
+  ['cancelada', 'cancelado'].includes(normalizeStatusKey(status));
+
+const isOpFinalizada = (status?: string | null): boolean =>
+  ['finalizado', 'concluido', 'concluida'].includes(normalizeStatusKey(status));
+
+const isAlteracaoConcluida = (status?: string | null): boolean =>
+  ['concluido', 'liberado'].includes(normalizeStatusKey(status));
+
+const isAlteracaoCancelada = (status?: string | null): boolean =>
+  ['cancelado', 'cancelada'].includes(normalizeStatusKey(status));
+
+const getCustoAlteracao = (alteracao: AlteracaoGabaritoRaw): number => {
+  const custo = Number(alteracao.custo_total_alteracao);
+  if (Number.isFinite(custo) && custo > 0) return custo;
+  const calculado = (Number(alteracao.mp_custo_transformacao) || 0) + (Number(alteracao.horas) || 0) * CUSTO_HORA_ENGENHARIA;
+  return Number.isFinite(calculado) ? calculado : 0;
+};
+
+const getCustoBaseGabarito = (gabarito: GabaritoRaw): number => {
+  const custoBase = Number(gabarito.custo_base_total);
+  if (Number.isFinite(custoBase) && custoBase > 0) return custoBase;
+  const valorTotal = Number(gabarito.valor_total);
+  if (Number.isFinite(valorTotal) && valorTotal > 0) return valorTotal;
+  const calculado = (Number(gabarito.mp_custo_transformacao) || 0) + getHorasBaseGabarito(gabarito) * CUSTO_HORA_ENGENHARIA;
+  return Number.isFinite(calculado) ? calculado : 0;
+};
+
+const getHorasBaseGabarito = (gabarito: GabaritoRaw): number => {
+  const horasPorEtapa =
+    (Number(gabarito.horas_projeto) || 0) +
+    (Number(gabarito.horas_cadastro) || 0) +
+    (Number(gabarito.horas_montagem) || 0);
+  const horasTotal = Number(gabarito.horas_total);
+  return Number.isFinite(horasTotal) && (horasTotal > 0 || horasPorEtapa === 0)
+    ? horasTotal
+    : horasPorEtapa;
 };
 
 const getDataConclusaoCompra = (c: CompraRaw): string | null => {
-  if (c.status !== 'Concluída') return null;
-  return c.data_conclusao?.trim() || c.data_oc_recebida?.trim() || c.data_aprovacao?.trim() || c.data_solicitacao?.trim() || null;
+  if (!isCompraConcluida(c.status)) return null;
+  return c.data_conclusao?.trim() || c.data_oc_recebida?.trim() || c.updated_at?.trim() || c.data_solicitacao?.trim() || null;
 };
 
 const getDataConclusaoOp = (o: OpRaw): string | null => {
-  if (o.status !== 'Finalizado') return null;
-  const dc = o.data_conclusao?.trim();
-  if (dc && dc >= '2000-01-01') return dc;
-  const ds = o.data_solicitacao?.trim();
-  if (ds && ds >= '2000-01-01') return ds;
-  return o.created_at?.trim() || null;
+  if (!isOpFinalizada(o.status)) return null;
+  return o.data_conclusao?.trim() || o.updated_at?.trim() || o.data_solicitacao?.trim() || null;
 };
 
 const getDataConclusaoMelhoria = (m: MelhoriaRaw): string | null => {
   if (m.status !== 'Implementado') return null;
-  return m.data_conclusao?.trim() || m.data_registro?.trim() || null;
+  return m.data_conclusao?.trim() || m.updated_at?.trim() || m.data_registro?.trim() || null;
 };
 
 const getDataConclusaoInfra = (p: ProjetoInfraRaw): string | null => {
-  if (p.status_atual !== 'Concluído') return null;
-  return p.data_conclusao?.trim() || p.data_criacao?.trim() || null;
+  if (!['concluido', 'concluida'].includes(normalizeStatusKey(p.status_atual))) return null;
+  return p.data_conclusao?.trim() || p.updated_at?.trim() || p.data_criacao?.trim() || null;
 };
+
+const isInfraCancelado = (status?: string | null): boolean =>
+  ['cancelado', 'cancelada'].includes(normalizeStatusKey(status));
 
 const getDataConclusaoKanbanTask = (t: KanbanTaskRaw): string | null => {
   if (t.columnId !== 'concluido') return null;
-
-  // Inferir ano a partir de dueDate, startDate ou ano atual
-  let anoRef = new Date().getFullYear();
-  if (t.dueDate) {
-    const dIso = parseSystemDate(t.dueDate);
-    if (dIso) anoRef = dIso.getFullYear();
-  } else if (t.startDate) {
-    const sIso = parseSystemDate(t.startDate);
-    if (sIso) anoRef = sIso.getFullYear();
-  }
-
+  const anoRef =
+    parseSystemDate(t.dueDate)?.getFullYear() ||
+    parseSystemDate(t.startDate)?.getFullYear() ||
+    new Date().getFullYear();
   const comments = t.comments || [];
   for (let i = comments.length - 1; i >= 0; i--) {
     const c = comments[i];
     if (c.isSystem && (/conclu/i.test(c.text) || /finaliz/i.test(c.text))) {
-      if (c.time) {
-        const dt = parseSystemDate(c.time, anoRef);
-        if (dt) {
-          return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-        }
-      }
+      const rawDate = c.completionDate || c.time;
+      const dt = parseSystemDate(rawDate, anoRef);
+      if (dt) return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
     }
   }
-  return t.dueDate?.trim() || t.startDate?.trim() || null;
+  return null;
 };
 
 const formatDeltaMes = (atual: number, anterior: number, labelAnt: string): string => {
   const diff = atual - anterior;
-  if (diff > 0) return `+${diff} entrega(s) vs ${labelAnt} (${anterior})`;
-  if (diff < 0) return `${diff} entrega(s) vs ${labelAnt} (${anterior})`;
+  if (diff !== 0) {
+    const sinal = diff > 0 ? '+' : '-';
+    return `${sinal}${pluralize(Math.abs(diff), 'entrega', 'entregas')} vs ${labelAnt} (${anterior})`;
+  }
   return `Igual a ${labelAnt} (${anterior})`;
 };
 
@@ -360,13 +494,16 @@ const diasEntre = (inicio?: string | null, fim?: string | null): number | null =
   const d2 = parseSystemDate(fim);
   if (!d1 || !d2) return null;
   const diff = (d2.getTime() - d1.getTime()) / (1000 * 3600 * 24);
-  return diff >= 0 ? Math.round(diff) : 0;
+  return diff >= 0 ? Math.round(diff) : null;
 };
 
 const diasDesdeHoje = (inicio?: string | null): number => {
   const d1 = parseSystemDate(inicio);
   if (!d1) return 0;
-  return Math.max(0, Math.floor((Date.now() - d1.getTime()) / (1000 * 3600 * 24)));
+  const agora = new Date();
+  const hojeOnly = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate());
+  const d1Only = new Date(d1.getFullYear(), d1.getMonth(), d1.getDate());
+  return Math.max(0, Math.round((hojeOnly.getTime() - d1Only.getTime()) / (1000 * 3600 * 24)));
 };
 
 const statusColorHex = (status?: string): string => {
@@ -374,10 +511,13 @@ const statusColorHex = (status?: string): string => {
     case 'Concluído':
     case 'Liberado':
     case 'Concluída':
+    case 'Entregue':
+    case 'Finalizada':
     case 'Finalizado':
     case 'Implementado':
       return '#16a34a';
     case 'Aprovada':
+    case 'Comprada':
       return '#0d9488';
     case 'Projeto':
     case 'Em Estudo':
@@ -459,6 +599,7 @@ interface KpiCardBIProps {
   icone: string;
   corHex: string;
   onClick: () => void;
+  refined?: boolean;
 }
 
 const KpiCardBI: React.FC<KpiCardBIProps> = ({
@@ -469,10 +610,11 @@ const KpiCardBI: React.FC<KpiCardBIProps> = ({
   icone,
   corHex,
   onClick,
+  refined = false,
 }) => (
   <button
     type="button"
-    className="hc-bi-kpi-card"
+    className={`hc-bi-kpi-card${refined ? ' hc-bi-kpi-card-refined' : ''}`}
     style={{ '--kpi-accent': corHex } as React.CSSProperties}
     onClick={onClick}
     title="Clique para abrir o detalhamento completo"
@@ -513,8 +655,8 @@ const KpiCardBI: React.FC<KpiCardBIProps> = ({
       style={{ borderTop: '1px solid #e2e8f0', fontSize: '0.73rem', fontWeight: 700, color: '#1d4ed8' }}
     >
       <span className="text-truncate" style={{ color: '#475569', fontWeight: 600 }}>{detalheRodape}</span>
-      <span className="d-inline-flex align-items-center flex-shrink-0 ms-2" style={{ color: '#2563eb' }}>
-        Detalhar <i className="bi bi-arrow-up-right ms-1" style={{ fontSize: '0.68rem' }}></i>
+      <span className="d-inline-flex align-items-center flex-shrink-0 ms-2 hc-bi-kpi-detail" style={{ color: '#2563eb' }}>
+        Detalhar <i className="bi bi-arrow-up-right ms-1 hc-bi-kpi-arrow" style={{ fontSize: '0.68rem' }}></i>
       </span>
     </div>
   </button>
@@ -573,15 +715,15 @@ const MatrizConclusaoMensal: React.FC<MatrizConclusaoMensalProps> = ({
       <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
         <div>
           <div className="hc-bi-panel-title d-flex align-items-center gap-2">
-            <i className="bi bi-calendar2-check-fill" style={{ color: '#16a34a' }}></i>
+            <span className="hc-bi-matrix-icon-box">
+              <i className="bi bi-calendar2-check-fill"></i>
+            </span>
             <span>{titulo}</span>
           </div>
           <div className="hc-bi-panel-subtitle">{subtitulo}</div>
         </div>
-        <span
-          className="badge rounded-pill px-2.5 py-1 fw-bold"
-          style={{ backgroundColor: '#f0fdf4', color: '#166534', border: '1px solid #86efac', fontSize: '0.73rem' }}
-        >
+        <span className="hc-bi-matrix-hint">
+          <i className="bi bi-info-circle" aria-hidden="true"></i>
           Clique no mês para filtrar ou no número verde para listar os concluídos
         </span>
       </div>
@@ -602,7 +744,7 @@ const MatrizConclusaoMensal: React.FC<MatrizConclusaoMensalProps> = ({
                   >
                     <div>{m.label}</div>
                     {ativo && (
-                      <div style={{ fontSize: '0.6rem', fontWeight: 800, color: '#2563eb', marginTop: '1px' }}>
+                      <div className="hc-bi-month-filtered">
                         FILTRADO
                       </div>
                     )}
@@ -641,7 +783,7 @@ const MatrizConclusaoMensal: React.FC<MatrizConclusaoMensalProps> = ({
                           type="button"
                           className="hc-bi-count-pill"
                           onClick={() => linha.onClickCelula?.(m.key, m.label)}
-                          title={`Ver ${qtd} item(ns) concluído(s) de "${linha.nome}" em ${m.label}`}
+                          title={`Ver ${pluralize(qtd, 'item', 'itens')} ${qtd === 1 ? 'concluído' : 'concluídos'} de "${linha.nome}" em ${m.label}`}
                         >
                           {qtd}
                         </button>
@@ -720,6 +862,7 @@ const MatrizConclusaoMensal: React.FC<MatrizConclusaoMensalProps> = ({
 };
 
 export const Indicadores: React.FC = () => {
+  const { showContextMenu } = useContextMenu();
   const navigate = useNavigate();
   const hoje = useMemo(() => new Date(), []);
 
@@ -747,6 +890,11 @@ export const Indicadores: React.FC = () => {
   // Modal de Drill-down
   const [drilldown, setDrilldown] = useState<DrilldownState | null>(null);
   const [buscaDrilldown, setBuscaDrilldown] = useState('');
+  const [filtroRapidoDrilldown, setFiltroRapidoDrilldown] = useState<DrilldownQuickFilter>('all');
+
+  useEffect(() => {
+    setFiltroRapidoDrilldown('all');
+  }, [drilldown]);
 
   const carregarTodasBases = useCallback(async (silencioso = false) => {
     if (silencioso) setAtualizando(true);
@@ -769,34 +917,12 @@ export const Indicadores: React.FC = () => {
         setKanbanTasks(loadedTasks);
       }
 
-      // Consolida logs de rotina vindos da API com eventuais logs do localStorage
-      const logsMap = new Map<string, KanbanRotinaLogRaw>();
+      let logsDaApi: KanbanRotinaLogRaw[] = [];
       if (resRotinas.status === 'fulfilled' && resRotinas.value.ok) {
         const dataRotinas = await resRotinas.value.json();
-        const apiLogs: KanbanRotinaLogRaw[] = Array.isArray(dataRotinas) ? dataRotinas : (dataRotinas.logs || []);
-        apiLogs.forEach(l => logsMap.set(String(l.id), l));
+        logsDaApi = Array.isArray(dataRotinas) ? dataRotinas : (dataRotinas.logs || []);
       }
-      try {
-        const localRaw = localStorage.getItem('agross_kanban_rotina_logs');
-        if (localRaw) {
-          const localLogs: KanbanRotinaLogRaw[] = JSON.parse(localRaw);
-          localLogs.forEach(l => {
-            const key = String(l.id);
-            if (!logsMap.has(key)) {
-              const dup = Array.from(logsMap.values()).some(
-                ex =>
-                  String(ex.tarefa_id) === String(l.tarefa_id) &&
-                  String(ex.data_prevista).slice(0, 10) === String(l.data_prevista).slice(0, 10) &&
-                  String(ex.data_execucao).slice(0, 16) === String(l.data_execucao).slice(0, 16)
-              );
-              if (!dup) logsMap.set(key, l);
-            }
-          });
-        }
-      } catch {
-        // ignore storage errors
-      }
-      setRotinaLogs(Array.from(logsMap.values()));
+      setRotinaLogs(logsDaApi);
       if (resGab.status === 'fulfilled' && resGab.value.ok) {
         setGabaritos(await resGab.value.json());
       }
@@ -908,7 +1034,8 @@ export const Indicadores: React.FC = () => {
       return false;
     };
 
-    const tasksPrincipaisPeriodo = kanbanTasks.filter(t => !t.parentId && pertenceAoPeriodoTask(t));
+    const tasksPrincipais = kanbanTasks.filter(t => !t.parentId);
+    const tasksPrincipaisPeriodo = tasksPrincipais.filter(pertenceAoPeriodoTask);
     const subtarefasPeriodo = kanbanTasks.filter(t => Boolean(t.parentId) && pertenceAoPeriodoTask(t));
 
     const concluidos = kanbanTasks.filter(
@@ -919,17 +1046,20 @@ export const Indicadores: React.FC = () => {
     );
 
     const concluidosMesAnt = kanbanTasks.filter(
-      t => !t.parentId && t.columnId === 'concluido' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mesAnteriorInfo.key
+      t => t.columnId === 'concluido' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mesAnteriorInfo.key
+    ).length + rotinaLogs.filter(
+      l => toYearMonthKey(parseSystemDate(l.data_execucao)) === mesAnteriorInfo.key
     ).length;
 
-    const emAberto = tasksPrincipaisPeriodo.filter(t => t.columnId !== 'concluido');
-    const emExecucao = tasksPrincipaisPeriodo.filter(t => t.columnId === 'execucao').length;
-    const emValidacao = tasksPrincipaisPeriodo.filter(t => t.columnId === 'validacao').length;
-    const taxaConclusao = pct(concluidos.length, tasksPrincipaisPeriodo.length);
+    const emAberto = tasksPrincipais.filter(t => t.columnId !== 'concluido');
+    const tarefasEscopoStatus = [...emAberto, ...concluidos];
+    const emExecucao = emAberto.filter(t => t.columnId === 'execucao').length;
+    const emValidacao = emAberto.filter(t => t.columnId === 'validacao').length;
+    const taxaConclusao = pct(concluidos.length, tarefasEscopoStatus.length);
 
     let totalChecklists = 0;
     let checklistsConcluidos = 0;
-    tasksPrincipaisPeriodo.forEach(t => {
+    emAberto.forEach(t => {
       const list = (t.checklists && t.checklists.length > 0) ? t.checklists : (t.subtasks || []);
       list.forEach(c => {
         totalChecklists += 1;
@@ -974,17 +1104,18 @@ export const Indicadores: React.FC = () => {
     kanbanTasks.forEach(t => mapaTarefasPorId.set(String(t.id), t));
 
     const logsRotinaPeriodo = rotinaLogs.filter(l =>
-      pertenceAoPeriodo(l.data_execucao || l.data_prevista)
+      Boolean(parseSystemDate(l.data_execucao) && pertenceAoPeriodo(l.data_execucao))
     );
     const totalExecucoesRotina = logsRotinaPeriodo.length;
-    const rotinasNoPrazo = logsRotinaPeriodo.filter(l => Boolean(l.no_prazo)).length;
-    const rotinasComAtraso = totalExecucoesRotina - rotinasNoPrazo;
-    const taxaPontualidadeRotinas: number | null = totalExecucoesRotina > 0
-      ? Math.round((rotinasNoPrazo / totalExecucoesRotina) * 100)
+    const logsRotinaAvaliaveis = logsRotinaPeriodo.filter(l => Boolean(parseSystemDate(l.data_prevista)));
+    const rotinasNoPrazo = logsRotinaAvaliaveis.filter(l => Boolean(l.no_prazo)).length;
+    const rotinasComAtraso = logsRotinaAvaliaveis.length - rotinasNoPrazo;
+    const taxaPontualidadeRotinas: number | null = logsRotinaAvaliaveis.length > 0
+      ? Math.round((rotinasNoPrazo / logsRotinaAvaliaveis.length) * 100)
       : null;
 
     // 3. Cumprimento de Prazo (On-Time Delivery - OTD: dataConclusao <= dueDate + check-ins de rotina)
-    const tarefasComPrazo = concluidos.filter(t => Boolean(t.dueDate));
+    const tarefasComPrazo = concluidos.filter(t => Boolean(parseSystemDate(t.dueDate)));
     const tarefasNoPrazo = tarefasComPrazo.filter(t => {
       const dc = getDataConclusaoKanbanTask(t);
       if (!dc || !t.dueDate) return false;
@@ -995,7 +1126,7 @@ export const Indicadores: React.FC = () => {
       const dtPrazoOnly = new Date(dtPrazo.getFullYear(), dtPrazo.getMonth(), dtPrazo.getDate());
       return dtConcOnly.getTime() <= dtPrazoOnly.getTime();
     });
-    const totalAvaliadosOTD = tarefasComPrazo.length + totalExecucoesRotina;
+    const totalAvaliadosOTD = tarefasComPrazo.length + logsRotinaAvaliaveis.length;
     const totalNoPrazoOTD = tarefasNoPrazo.length + rotinasNoPrazo;
     const pctOTD: number | null = totalAvaliadosOTD > 0 ? pct(totalNoPrazoOTD, totalAvaliadosOTD) : null;
 
@@ -1005,20 +1136,20 @@ export const Indicadores: React.FC = () => {
     // 5. Engajamento & Documentação
     let totalComentariosEquipe = 0;
     let totalAnexos = 0;
-    tasksPrincipaisPeriodo.forEach(t => {
+    emAberto.forEach(t => {
       totalComentariosEquipe += (t.comments || []).filter(c => !c.isSystem).length;
       totalAnexos += (t.attachments || []).length;
     });
 
     const statusDist = [
-      { name: 'Rotinas (Ciclo)', stage: 'rotinas', value: tasksPrincipaisPeriodo.filter(t => Boolean(t.is_rotina) || t.columnId === 'rotinas').length, color: '#6366f1' },
-      { name: 'Backlog (Fila)', stage: 'backlog', value: tasksPrincipaisPeriodo.filter(t => !t.is_rotina && t.columnId === 'backlog').length, color: '#64748b' },
-      { name: 'Execução (Gemba)', stage: 'execucao', value: tasksPrincipaisPeriodo.filter(t => !t.is_rotina && t.columnId === 'execucao').length, color: '#2563eb' },
-      { name: 'Validação', stage: 'validacao', value: tasksPrincipaisPeriodo.filter(t => !t.is_rotina && t.columnId === 'validacao').length, color: '#f59e0b' },
+      { name: 'Rotinas (Ciclo)', stage: 'rotinas', value: emAberto.filter(t => Boolean(t.is_rotina) || t.columnId === 'rotinas').length, color: '#6366f1' },
+      { name: 'Backlog (Fila)', stage: 'backlog', value: emAberto.filter(t => !t.is_rotina && t.columnId === 'backlog').length, color: '#64748b' },
+      { name: 'Execução (Gemba)', stage: 'execucao', value: emAberto.filter(t => !t.is_rotina && t.columnId === 'execucao').length, color: '#2563eb' },
+      { name: 'Validação', stage: 'validacao', value: emAberto.filter(t => !t.is_rotina && t.columnId === 'validacao').length, color: '#f59e0b' },
       { name: 'Concluído', stage: 'concluido', value: concluidos.length, color: '#16a34a' },
     ];
 
-    const rotinasAtivas = kanbanTasks.filter(t => !t.parentId && (Boolean(t.is_rotina) || t.columnId === 'rotinas'));
+    const rotinasAtivas = emAberto.filter(t => Boolean(t.is_rotina) || t.columnId === 'rotinas');
     const rotinasAtrasadasAgora = rotinasAtivas.filter(t => {
       const prox = t.proxima_execucao || t.dueDate;
       if (!prox) return false;
@@ -1039,7 +1170,7 @@ export const Indicadores: React.FC = () => {
       proximaExecucao: string;
     }>();
 
-    logsRotinaPeriodo.forEach(l => {
+    logsRotinaAvaliaveis.forEach(l => {
       const tid = String(l.tarefa_id);
       const tRef = mapaTarefasPorId.get(tid);
       const cur = mapaGargalosRotina.get(tid) || {
@@ -1075,16 +1206,16 @@ export const Indicadores: React.FC = () => {
     });
 
     const topGargalosRotinas = Array.from(mapaGargalosRotina.values())
-      .filter(g => g.atrasos > 0 || g.atrasadaNoQuadro)
-      .sort((a, b) => b.atrasos - a.atrasos || Number(b.atrasadaNoQuadro) - Number(a.atrasadaNoQuadro) || b.totalExecucoes - a.totalExecucoes)
+      .filter(g => g.atrasos > 0)
+      .sort((a, b) => b.atrasos - a.atrasos || b.totalExecucoes - a.totalExecucoes)
       .slice(0, 3);
 
     const tagDist = [
-      { tag: 'Processo', label: 'Processo', color: '#2563eb', qtd: tasksPrincipaisPeriodo.filter(t => (t.tag || 'Processo') === 'Processo').length, concluidos: concluidos.filter(t => (t.tag || 'Processo') === 'Processo').length },
-      { tag: 'Dispositivo', label: 'Dispositivo', color: '#0d9488', qtd: tasksPrincipaisPeriodo.filter(t => t.tag === 'Dispositivo').length, concluidos: concluidos.filter(t => t.tag === 'Dispositivo').length },
-      { tag: 'Melhoria', label: 'Melhoria', color: '#ea580c', qtd: tasksPrincipaisPeriodo.filter(t => t.tag === 'Melhoria').length, concluidos: concluidos.filter(t => t.tag === 'Melhoria').length },
-      { tag: 'Layout', label: 'Layout', color: '#db2777', qtd: tasksPrincipaisPeriodo.filter(t => t.tag === 'Layout').length, concluidos: concluidos.filter(t => t.tag === 'Layout').length },
-      { tag: 'Rotina', label: 'Rotina', color: '#7c3aed', qtd: Math.max(tasksPrincipaisPeriodo.filter(t => t.tag === 'Rotina' || Boolean(t.is_rotina) || t.columnId === 'rotinas').length, totalExecucoesRotina), concluidos: concluidos.filter(t => t.tag === 'Rotina').length + totalExecucoesRotina },
+      { tag: 'Processo', label: 'Processo', color: '#2563eb', qtd: tarefasEscopoStatus.filter(t => normalizarTagKanban(t) === 'Processo').length, concluidos: concluidos.filter(t => normalizarTagKanban(t) === 'Processo').length },
+      { tag: 'Dispositivo', label: 'Dispositivo', color: '#0d9488', qtd: tarefasEscopoStatus.filter(t => normalizarTagKanban(t) === 'Dispositivo').length, concluidos: concluidos.filter(t => normalizarTagKanban(t) === 'Dispositivo').length },
+      { tag: 'Melhoria', label: 'Melhoria', color: '#ea580c', qtd: tarefasEscopoStatus.filter(t => normalizarTagKanban(t) === 'Melhoria').length, concluidos: concluidos.filter(t => normalizarTagKanban(t) === 'Melhoria').length },
+      { tag: 'Layout', label: 'Layout', color: '#db2777', qtd: tarefasEscopoStatus.filter(t => normalizarTagKanban(t) === 'Layout').length, concluidos: concluidos.filter(t => normalizarTagKanban(t) === 'Layout').length },
+      { tag: 'Rotina', label: 'Rotina', color: '#7c3aed', qtd: tarefasEscopoStatus.filter(t => normalizarTagKanban(t) === 'Rotina').length, concluidos: concluidos.filter(t => normalizarTagKanban(t) === 'Rotina').length },
     ];
 
     const prioridadeDist = [
@@ -1095,7 +1226,7 @@ export const Indicadores: React.FC = () => {
     ];
 
     const mapaAssignees = new Map<string, { user: KanbanUserRaw; ativas: number; concluidas: number }>();
-    tasksPrincipaisPeriodo.forEach(t => {
+    tarefasEscopoStatus.forEach(t => {
       (t.assignees || []).forEach(u => {
         const cur = mapaAssignees.get(u.id || u.name) || { user: u, ativas: 0, concluidas: 0 };
         if (t.columnId === 'concluido') {
@@ -1135,22 +1266,22 @@ export const Indicadores: React.FC = () => {
       .sort((a, b) => Number(b.atrasado) - Number(a.atrasado) || b.peso - a.peso || (a.diasRestantes ?? 999) - (b.diasRestantes ?? 999));
 
     const evolucao = mesesEvolucao.map(m => {
-      const abertasMes = kanbanTasks.filter(t => !t.parentId && toYearMonthKey(parseSystemDate(t.startDate || t.dueDate)) === m.key);
+      const iniciadasMes = kanbanTasks.filter(t => !t.parentId && toYearMonthKey(parseSystemDate(t.startDate)) === m.key);
       const concluidasMes = kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === m.key);
       const subConcluidasMes = kanbanTasks.filter(t => Boolean(t.parentId) && t.columnId === 'concluido' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === m.key);
 
-      const procConc = concluidasMes.filter(t => (t.tag || 'Processo') === 'Processo').length;
-      const dispConc = concluidasMes.filter(t => t.tag === 'Dispositivo').length;
-      const melhConc = concluidasMes.filter(t => t.tag === 'Melhoria').length;
-      const layoutConc = concluidasMes.filter(t => t.tag === 'Layout').length;
-      const rotLogsMes = rotinaLogs.filter(l => toYearMonthKey(parseSystemDate(l.data_execucao || l.data_prevista)) === m.key).length;
-      const rotConc = concluidasMes.filter(t => t.tag === 'Rotina').length + rotLogsMes;
+      const procConc = concluidasMes.filter(t => normalizarTagKanban(t) === 'Processo').length;
+      const dispConc = concluidasMes.filter(t => normalizarTagKanban(t) === 'Dispositivo').length;
+      const melhConc = concluidasMes.filter(t => normalizarTagKanban(t) === 'Melhoria').length;
+      const layoutConc = concluidasMes.filter(t => normalizarTagKanban(t) === 'Layout').length;
+      const rotLogsMes = rotinaLogs.filter(l => toYearMonthKey(parseSystemDate(l.data_execucao)) === m.key).length;
+      const rotConc = concluidasMes.filter(t => normalizarTagKanban(t) === 'Rotina').length + rotLogsMes;
 
       return {
         mes: m.label,
         key: m.key,
-        DemandasAbertas: abertasMes.length,
-        DemandasConcluidas: concluidasMes.length + rotLogsMes,
+        DemandasIniciadas: iniciadasMes.length,
+        DemandasConcluidas: concluidasMes.length + subConcluidasMes.length + rotLogsMes,
         TotalConcluido: concluidasMes.length + subConcluidasMes.length + rotLogsMes,
         ProcessoConcluido: procConc,
         DispositivoConcluido: dispConc,
@@ -1168,6 +1299,7 @@ export const Indicadores: React.FC = () => {
       subtarefasPeriodo,
       concluidos,
       subtarefasConcluidas,
+      tarefasEscopoStatus,
       totalConcluidosPeriodo,
       concluidosMesAnt,
       emAberto,
@@ -1193,6 +1325,7 @@ export const Indicadores: React.FC = () => {
       evolucao,
       logsRotinaPeriodo,
       totalExecucoesRotina,
+      totalExecucoesRotinaAvaliaveis: logsRotinaAvaliaveis.length,
       rotinasNoPrazo,
       rotinasComAtraso,
       taxaPontualidadeRotinas,
@@ -1213,13 +1346,15 @@ export const Indicadores: React.FC = () => {
     });
     const concluidosMesAnt = gabaritos.filter(g => toYearMonthKey(parseSystemDate(getDataConclusaoGabarito(g))) === mesAnteriorInfo.key);
 
-    // Todas as alterações registradas no período e todas concluídas no período
+    // Alterações do período de solicitação, alterações concluídas no período e WIP ativo.
+    const todasAlteracoes: Array<AlteracaoGabaritoRaw & { gabarito: GabaritoRaw }> = [];
     const todasAlteracoesPeriodo: Array<AlteracaoGabaritoRaw & { gabarito: GabaritoRaw }> = [];
     const todasAlteracoesConcluidasPeriodo: Array<AlteracaoGabaritoRaw & { gabarito: GabaritoRaw; dataConc: string }> = [];
     let altConcluidasMesAnt = 0;
 
     gabaritos.forEach(g => {
       (g.lista_alteracoes || []).forEach(alt => {
+        todasAlteracoes.push({ ...alt, gabarito: g });
         if (pertenceAoPeriodo(alt.data)) {
           todasAlteracoesPeriodo.push({ ...alt, gabarito: g });
         }
@@ -1237,92 +1372,89 @@ export const Indicadores: React.FC = () => {
 
     const altMelhConcluidasPeriodo = todasAlteracoesConcluidasPeriodo.filter(a => (a.tipo_classificacao || 'Melhoria') === 'Melhoria');
     const altManutConcluidasPeriodo = todasAlteracoesConcluidasPeriodo.filter(a => a.tipo_classificacao === 'Manutenção');
+    const alteracoesAtivas = todasAlteracoes.filter(a =>
+      !isAlteracaoConcluida(a.status) && !isAlteracaoCancelada(a.status)
+    );
+    const emAndamentoGlobal = gabaritos.filter(g => normalizeStatusGab(g.status_atual) !== 'Concluído');
+    const alteracoesEscopoMap = new Map<string, typeof todasAlteracoes[number]>();
+    [...alteracoesAtivas, ...todasAlteracoesConcluidasPeriodo].forEach(a => {
+      const key = String(a.id ?? `${a.gabarito.id}:${a.revisao}:${a.data}`);
+      alteracoesEscopoMap.set(key, a);
+    });
+    const alteracoesEscopo = Array.from(alteracoesEscopoMap.values());
 
     // Escopo unificado (abertos no período + concluídos no período) para não perder nenhum item ativo/entregue
     const mapaUnificado = new Map<string, GabaritoRaw>();
     filtrados.forEach(g => mapaUnificado.set(g.id, g));
     concluidosNoPeriodo.forEach(g => mapaUnificado.set(g.id, g));
     const escopoPeriodo = Array.from(mapaUnificado.values());
+    const mapaStatusGabaritos = new Map<string, GabaritoRaw>();
+    emAndamentoGlobal.forEach(g => mapaStatusGabaritos.set(g.id, g));
+    concluidosNoPeriodo.forEach(g => mapaStatusGabaritos.set(g.id, g));
+    const escopoStatusGabaritos = Array.from(mapaStatusGabaritos.values());
 
     const totalProjetos = filtrados.length;
-    const totalUnidades = filtrados.reduce((acc, g) => acc + (Number(g.qtd) || 1), 0);
+    const totalUnidadesAbertasPeriodo = filtrados
+      .filter(g => normalizeStatusGab(g.status_atual) !== 'Concluído')
+      .reduce((acc, g) => acc + (Number(g.qtd) || 1), 0);
     const concluidos = concluidosNoPeriodo;
-    const emAndamentoGlobal = gabaritos.filter(g => normalizeStatusGab(g.status_atual) !== 'Concluído');
 
-    const capexBase = escopoPeriodo.reduce((acc, g) => acc + (Number(g.custo_base_total ?? g.valor_total) || 0), 0);
-    const capexMelhorias = escopoPeriodo.reduce((acc, g) => acc + (Number(g.custo_alteracoes_total) || 0), 0);
-    const capexTotal = capexBase + capexMelhorias;
-    const capexConcluidoPeriodo = concluidosNoPeriodo.reduce(
-      (acc, g) => acc + (Number(g.custo_base_total ?? g.valor_total) || 0) + (Number(g.custo_alteracoes_total) || 0),
-      0
-    );
+    const capexBaseConcluidoPeriodo = concluidosNoPeriodo.reduce((acc, g) => acc + getCustoBaseGabarito(g), 0);
+    const capexMelhoriasConcluidasPeriodo = altMelhConcluidasPeriodo.reduce((acc, a) => acc + getCustoAlteracao(a), 0);
+    const capexBaseWIP = emAndamentoGlobal.reduce((acc, g) => acc + getCustoBaseGabarito(g), 0);
+    const capexMelhoriasWIP = alteracoesAtivas
+      .filter(a => (a.tipo_classificacao || 'Melhoria') === 'Melhoria')
+      .reduce((acc, a) => acc + getCustoAlteracao(a), 0);
+    const capexConcluidoPeriodo = capexBaseConcluidoPeriodo + capexMelhoriasConcluidasPeriodo;
+    const capexWIP = capexBaseWIP + capexMelhoriasWIP;
+    const capexBase = capexBaseConcluidoPeriodo + capexBaseWIP;
+    const capexMelhorias = capexMelhoriasConcluidasPeriodo + capexMelhoriasWIP;
+    const capexTotal = capexConcluidoPeriodo + capexWIP;
 
-    const horasProjeto = escopoPeriodo.reduce((acc, g) => acc + (Number(g.horas_projeto) || 0), 0);
-    const horasCadastro = escopoPeriodo.reduce((acc, g) => acc + (Number(g.horas_cadastro) || 0), 0);
-    const horasMontagem = escopoPeriodo.reduce((acc, g) => acc + (Number(g.horas_execucao) || 0), 0);
-    const horasBaseTotal = horasProjeto + horasCadastro + horasMontagem;
-    const horasIntervencoes = todasAlteracoesPeriodo.reduce((acc, a) => acc + (Number(a.horas) || 0), 0);
-    const horasTotaisEngenharia = horasBaseTotal + horasIntervencoes;
+    const horasProjeto = escopoStatusGabaritos.reduce((acc, g) => acc + (Number(g.horas_projeto) || 0), 0);
+    const horasCadastro = escopoStatusGabaritos.reduce((acc, g) => acc + (Number(g.horas_cadastro) || 0), 0);
+    const horasMontagem = escopoStatusGabaritos.reduce((acc, g) => acc + (Number(g.horas_montagem) || 0), 0);
+    const horasBaseConcluidasPeriodo = concluidosNoPeriodo.reduce((acc, g) => acc + getHorasBaseGabarito(g), 0);
+    const horasBaseWIP = emAndamentoGlobal.reduce((acc, g) => acc + getHorasBaseGabarito(g), 0);
+    const horasAlteracoesConcluidasPeriodo = todasAlteracoesConcluidasPeriodo.reduce((acc, a) => acc + (Number(a.horas) || 0), 0);
+    const horasAlteracoesWIP = alteracoesAtivas.reduce((acc, a) => acc + (Number(a.horas) || 0), 0);
+    const horasBaseTotal = horasBaseConcluidasPeriodo + horasBaseWIP;
+    const horasIntervencoes = horasAlteracoesConcluidasPeriodo + horasAlteracoesWIP;
+    const horasConcluidasPeriodo = horasBaseConcluidasPeriodo + horasAlteracoesConcluidasPeriodo;
+    const horasWIP = horasBaseWIP + horasAlteracoesWIP;
+    const horasTotaisEngenharia = horasConcluidasPeriodo + horasWIP;
 
     const altMelhorias = todasAlteracoesPeriodo.filter(a => (a.tipo_classificacao || 'Melhoria') === 'Melhoria');
     const altManutencoes = todasAlteracoesPeriodo.filter(a => a.tipo_classificacao === 'Manutenção');
-    const custoManutencoesPeriodo = altManutencoes.reduce(
-      (acc, a) => acc + (Number(a.custo_total_alteracao) || ((Number(a.mp_custo_transformacao) || 0) + (Number(a.horas) || 0) * CUSTO_HORA_ENGENHARIA)),
-      0
-    );
+    const custoManutencoesPeriodo = altManutConcluidasPeriodo.reduce((acc, a) => acc + getCustoAlteracao(a), 0);
+    const custoManutencoesWIP = alteracoesAtivas
+      .filter(a => a.tipo_classificacao === 'Manutenção')
+      .reduce((acc, a) => acc + getCustoAlteracao(a), 0);
 
     const statusDist = [
-      { name: 'Projeto', value: escopoPeriodo.filter(g => normalizeStatusGab(g.status_atual) === 'Projeto').length, color: '#0284c7' },
-      { name: 'Fabricação', value: escopoPeriodo.filter(g => normalizeStatusGab(g.status_atual) === 'Fabricação').length, color: '#2563eb' },
-      { name: 'Tryout', value: escopoPeriodo.filter(g => normalizeStatusGab(g.status_atual) === 'Tryout').length, color: '#d97706' },
+      { name: 'Projeto', value: escopoStatusGabaritos.filter(g => normalizeStatusGab(g.status_atual) === 'Projeto').length, color: '#0284c7' },
+      { name: 'Fabricação', value: escopoStatusGabaritos.filter(g => normalizeStatusGab(g.status_atual) === 'Fabricação').length, color: '#2563eb' },
+      { name: 'Tryout', value: escopoStatusGabaritos.filter(g => normalizeStatusGab(g.status_atual) === 'Tryout').length, color: '#d97706' },
       { name: 'Concluído', value: concluidosNoPeriodo.length, color: '#16a34a' },
     ];
 
-    const porteDist = [
-      {
-        label: 'Porte Pequeno (P)',
-        sigla: 'P',
-        qtd: escopoPeriodo.filter(g => g.tamanho === 'P').length,
-        concluidos: concluidosNoPeriodo.filter(g => g.tamanho === 'P').length,
-        color: '#0284c7',
-      },
-      {
-        label: 'Porte Médio (M)',
-        sigla: 'M',
-        qtd: escopoPeriodo.filter(g => (g.tamanho || 'M') === 'M').length,
-        concluidos: concluidosNoPeriodo.filter(g => (g.tamanho || 'M') === 'M').length,
-        color: '#2563eb',
-      },
-      {
-        label: 'Porte Grande (G)',
-        sigla: 'G',
-        qtd: escopoPeriodo.filter(g => g.tamanho === 'G').length,
-        concluidos: concluidosNoPeriodo.filter(g => g.tamanho === 'G').length,
-        color: '#7c3aed',
-      },
-    ];
-
     const evolucao = mesesEvolucao.map(m => {
-      const gabsAbertosMes = gabaritos.filter(g => toYearMonthKey(parseSystemDate(g.data_criacao)) === m.key);
       const gabsConcMes = gabaritos.filter(g => toYearMonthKey(parseSystemDate(getDataConclusaoGabarito(g))) === m.key);
-      const investBaseMes = gabsAbertosMes.reduce((acc, g) => acc + (Number(g.custo_base_total ?? g.valor_total) || 0), 0);
 
-      let investMelMes = 0;
-      let manutMes = 0;
       let melConcMes = 0;
       let manutConcMes = 0;
       let capexEntregueAltMes = 0;
+      let manutencaoConcluidaMes = 0;
 
       gabaritos.forEach(g => {
         (g.lista_alteracoes || []).forEach(a => {
-          const custoAlt = Number(a.custo_total_alteracao) || ((Number(a.mp_custo_transformacao) || 0) + (Number(a.horas) || 0) * CUSTO_HORA_ENGENHARIA);
-          if (toYearMonthKey(parseSystemDate(a.data)) === m.key) {
-            if (a.tipo_classificacao === 'Manutenção') manutMes += custoAlt;
-            else investMelMes += custoAlt;
-          }
+          const custoAlt = getCustoAlteracao(a);
           const dcAlt = getDataConclusaoAlteracao(a);
           if (dcAlt && toYearMonthKey(parseSystemDate(dcAlt)) === m.key) {
-            if (a.tipo_classificacao === 'Manutenção') manutConcMes += 1;
+            if (a.tipo_classificacao === 'Manutenção') {
+              manutConcMes += 1;
+              manutencaoConcluidaMes += custoAlt;
+            }
             else {
               melConcMes += 1;
               capexEntregueAltMes += custoAlt;
@@ -1331,13 +1463,13 @@ export const Indicadores: React.FC = () => {
         });
       });
 
-      const capexEntregueBaseMes = gabsConcMes.reduce((acc, g) => acc + (Number(g.custo_base_total ?? g.valor_total) || 0), 0);
+      const capexEntregueBaseMes = gabsConcMes.reduce((acc, g) => acc + getCustoBaseGabarito(g), 0);
 
       return {
         mes: m.label,
         key: m.key,
-        Imobilizado: Number((investBaseMes + investMelMes).toFixed(2)),
-        Manutencao: Number(manutMes.toFixed(2)),
+        Imobilizado: Number((capexEntregueBaseMes + capexEntregueAltMes).toFixed(2)),
+        Manutencao: Number(manutencaoConcluidaMes.toFixed(2)),
         GabaritosConcluidos: gabsConcMes.length,
         MelhoriasConcluidas: melConcMes,
         ManutencoesConcluidas: manutConcMes,
@@ -1345,10 +1477,12 @@ export const Indicadores: React.FC = () => {
       };
     });
 
-    const ranking = [...escopoPeriodo]
+    const ranking = [...escopoStatusGabaritos]
       .map(g => {
-        const valorImob = (Number(g.custo_base_total ?? g.valor_total) || 0) + (Number(g.custo_alteracoes_total) || 0);
-        const hItem = (Number(g.horas_projeto) || 0) + (Number(g.horas_cadastro) || 0) + (Number(g.horas_execucao) || 0);
+        const valorImob = getCustoBaseGabarito(g) + (g.lista_alteracoes || [])
+          .filter(a => (a.tipo_classificacao || 'Melhoria') === 'Melhoria')
+          .reduce((acc, a) => acc + getCustoAlteracao(a), 0);
+        const hItem = getHorasBaseGabarito(g);
         return {
           ...g,
           valorImob,
@@ -1362,12 +1496,16 @@ export const Indicadores: React.FC = () => {
     return {
       filtrados,
       escopoPeriodo,
+      escopoStatusGabaritos,
+      alteracoesEscopo,
+      alteracoesAtivas,
+      todasAlteracoes,
       todasAlteracoesPeriodo,
       todasAlteracoesConcluidasPeriodo,
       altMelhConcluidasPeriodo,
       altManutConcluidasPeriodo,
       totalProjetos,
-      totalUnidades,
+      totalUnidadesAbertasPeriodo,
       concluidos,
       concluidosMesAnt: concluidosMesAnt.length + altConcluidasMesAnt,
       totalEntregasPeriodo: concluidosNoPeriodo.length + todasAlteracoesConcluidasPeriodo.length,
@@ -1376,16 +1514,24 @@ export const Indicadores: React.FC = () => {
       capexMelhorias,
       capexTotal,
       capexConcluidoPeriodo,
+      capexBaseWIP,
+      capexMelhoriasWIP,
+      capexWIP,
       horasProjeto,
       horasCadastro,
       horasMontagem,
       horasIntervencoes,
       horasTotaisEngenharia,
+      horasConcluidasPeriodo,
+      horasWIP,
+      horasBaseTotal,
+      horasBaseWIP,
       altMelhorias,
       altManutencoes,
       custoManutencoesPeriodo,
+      custoManutencoesWIP,
       statusDist,
-      porteDist,
+      statusDistTotal: escopoStatusGabaritos.length,
       evolucao,
       ranking,
     };
@@ -1411,13 +1557,30 @@ export const Indicadores: React.FC = () => {
       compras.filter(c => toYearMonthKey(parseSystemDate(getDataConclusaoCompra(c))) === mesAnteriorInfo.key).length +
       ops.filter(o => toYearMonthKey(parseSystemDate(getDataConclusaoOp(o))) === mesAnteriorInfo.key).length;
 
-    const comprasConcluidasOuAprov = comprasFiltradas.filter(c => c.status === 'Aprovada' || c.status === 'Concluída');
-    const comprasComOC = comprasFiltradas.filter(c => Boolean(c.oc_enviada?.trim()));
-    const comprasAtrasadas = compras.filter(c => (c.status || 'Pendente') === 'Pendente' && diasDesdeHoje(c.data_solicitacao) > 5);
-    const opsAtrasadas = ops.filter(o => (o.status || 'Pendente') === 'Pendente' && diasDesdeHoje(o.data_solicitacao) > 5);
+    const comprasAbertasGlobal = compras.filter(c => !isCompraConcluida(c.status) && !isCompraCancelada(c.status));
+    const opsAbertasGlobal = ops.filter(o => !isOpFinalizada(o.status) && !isOpCancelada(o.status));
+    const comprasAbertasPeriodo = comprasFiltradas.filter(c => !isCompraConcluida(c.status) && !isCompraCancelada(c.status));
+    const opsAbertasPeriodo = opsFiltradas.filter(o => !isOpFinalizada(o.status) && !isOpCancelada(o.status));
+
+    const comprasEscopoMap = new Map<number, CompraRaw>();
+    comprasFiltradas.forEach(c => comprasEscopoMap.set(c.id, c));
+    comprasConcluidasPeriodo.forEach(c => comprasEscopoMap.set(c.id, c));
+    const comprasEscopoPeriodo = Array.from(comprasEscopoMap.values());
+
+    const opsEscopoMap = new Map<number, OpRaw>();
+    opsFiltradas.forEach(o => opsEscopoMap.set(o.id, o));
+    opsFinalizadasPeriodo.forEach(o => opsEscopoMap.set(o.id, o));
+    const opsEscopoPeriodo = Array.from(opsEscopoMap.values());
+
+    const comprasConcluidasOuAprov = comprasEscopoPeriodo.filter(c =>
+      ['aprovada', 'comprada'].includes(normalizeStatusKey(c.status)) || isCompraConcluida(c.status)
+    );
+    const comprasComOC = comprasEscopoPeriodo.filter(c => Boolean(c.oc_enviada?.trim()));
+    const comprasAtrasadas = comprasAbertasGlobal.filter(c => diasDesdeHoje(c.data_solicitacao) > 5);
+    const opsAtrasadas = opsAbertasGlobal.filter(o => diasDesdeHoje(o.data_solicitacao) > 5);
 
     // Lead time médio de aprovação e de recebimento de OC
-    const basePrazos = comprasFiltradas.length > 0 ? comprasFiltradas : comprasConcluidasPeriodo;
+    const basePrazos = comprasEscopoPeriodo;
     const prazosAprovacao = basePrazos
       .map(c => diasEntre(c.data_solicitacao, c.data_aprovacao))
       .filter((d): d is number => d !== null);
@@ -1432,18 +1595,45 @@ export const Indicadores: React.FC = () => {
       ? (prazosRecebimentoOC.reduce((a, b) => a + b, 0) / prazosRecebimentoOC.length)
       : null;
 
-    const statusComprasDist = [
-      { name: 'Pendente', value: comprasFiltradas.filter(c => (c.status || 'Pendente') === 'Pendente').length, color: '#d97706' },
-      { name: 'Em Aprovação', value: comprasFiltradas.filter(c => c.status === 'Em Aprovação').length, color: '#0284c7' },
-      { name: 'Aprovada', value: comprasFiltradas.filter(c => c.status === 'Aprovada').length, color: '#0d9488' },
-      { name: 'Concluída (Período)', value: comprasConcluidasPeriodo.length, color: '#16a34a' },
-    ];
+    const buildStatusDistribution = <T,>(
+      items: T[],
+      getStatus: (item: T) => string,
+      order: string[],
+    ) => {
+      const counts = new Map<string, number>();
+      items.forEach(item => {
+        const status = getStatus(item);
+        counts.set(status, (counts.get(status) || 0) + 1);
+      });
+      return Array.from(counts.entries())
+        .map(([name, value]) => ({ name, value, color: statusColorHex(name) }))
+        .sort((a, b) => {
+          const aOrder = order.indexOf(a.name);
+          const bOrder = order.indexOf(b.name);
+          if (aOrder < 0 && bOrder < 0) return a.name.localeCompare(b.name);
+          if (aOrder < 0) return 1;
+          if (bOrder < 0) return -1;
+          return aOrder - bOrder;
+        });
+    };
 
-    const statusOpsDist = [
-      { name: 'Pendente', value: opsFiltradas.filter(o => (o.status || 'Pendente') === 'Pendente').length, color: '#d97706' },
-      { name: 'Em Andamento', value: opsFiltradas.filter(o => o.status === 'Em Andamento').length, color: '#0284c7' },
-      { name: 'Finalizada (Período)', value: opsFinalizadasPeriodo.length, color: '#16a34a' },
-    ];
+    const statusComprasDist = buildStatusDistribution(
+      comprasEscopoPeriodo,
+      c => normalizeCompraStatus(c.status),
+      ['Pendente', 'Em Aprovação', 'Aprovada', 'Comprada', 'Entregue', 'Concluída', 'Cancelada'],
+    );
+    const statusOpsDist = buildStatusDistribution(
+      opsEscopoPeriodo,
+      o => {
+        const key = normalizeStatusKey(o.status);
+        if (key === 'pendente') return 'Pendente';
+        if (key === 'em andamento') return 'Em Andamento';
+        if (isOpFinalizada(o.status)) return 'Finalizado';
+        if (isOpCancelada(o.status)) return 'Cancelado';
+        return String(o.status || '').trim() || 'Pendente';
+      },
+      ['Pendente', 'Em Andamento', 'Finalizado', 'Cancelado'],
+    );
 
     // Top Setores Destino (Solicitações vs Concluídas no Período)
     const mapaSetores = new Map<string, { qtd: number; concluidas: number }>();
@@ -1476,8 +1666,7 @@ export const Indicadores: React.FC = () => {
 
     // Fila prioritária global em aberto (ordenada por maior tempo de espera)
     const filaPrioritaria = [
-      ...compras
-        .filter(c => c.status !== 'Concluída')
+      ...comprasAbertasGlobal
         .map(c => ({
           id: `comp-${c.id}`,
           tipo: 'Compra' as const,
@@ -1485,12 +1674,11 @@ export const Indicadores: React.FC = () => {
           titulo: c.descricao || 'Solicitação sem descrição',
           subtitulo: c.setor_destino?.trim() || 'Setor não informado',
           diasAberto: diasDesdeHoje(c.data_solicitacao),
-          atrasado: (c.status || 'Pendente') === 'Pendente' && diasDesdeHoje(c.data_solicitacao) > 5,
+          atrasado: diasDesdeHoje(c.data_solicitacao) > 5,
           data: formatDateBR(c.data_solicitacao),
           status: c.status || 'Pendente',
         })),
-      ...ops
-        .filter(o => o.status !== 'Finalizado')
+      ...opsAbertasGlobal
         .map(o => ({
           id: `op-${o.id}`,
           tipo: 'OP' as const,
@@ -1498,7 +1686,7 @@ export const Indicadores: React.FC = () => {
           titulo: o.descricao || 'OP sem descrição',
           subtitulo: o.referencia?.trim() ? `Ref: ${o.referencia.trim()}` : 'Sem referência',
           diasAberto: diasDesdeHoje(o.data_solicitacao),
-          atrasado: (o.status || 'Pendente') === 'Pendente' && diasDesdeHoje(o.data_solicitacao) > 5,
+          atrasado: diasDesdeHoje(o.data_solicitacao) > 5,
           data: formatDateBR(o.data_solicitacao),
           status: o.status || 'Pendente',
         })),
@@ -1507,6 +1695,10 @@ export const Indicadores: React.FC = () => {
     return {
       comprasFiltradas,
       opsFiltradas,
+      comprasAbertasPeriodo,
+      opsAbertasPeriodo,
+      comprasAbertasGlobal,
+      opsAbertasGlobal,
       comprasConcluidasPeriodo,
       opsFinalizadasPeriodo,
       totalEntregasPeriodo: comprasConcluidasPeriodo.length + opsFinalizadasPeriodo.length,
@@ -1534,6 +1726,73 @@ export const Indicadores: React.FC = () => {
       const bruto = Number(m.ganho_estimado) || 0;
       return m.periodicidade_ganho === 'Mensal' ? bruto * 12 : bruto;
     };
+
+    const todasAlteracoesGabarito = gabaritos.flatMap(g =>
+      (g.lista_alteracoes || []).map(alteracao => ({ ...alteracao, gabarito: g }))
+    );
+    const alteracoesAtivasGabarito = todasAlteracoesGabarito.filter(a =>
+      !isAlteracaoConcluida(a.status) && !isAlteracaoCancelada(a.status)
+    );
+    const alteracoesConcluidasPeriodoGabarito = todasAlteracoesGabarito.filter(a => {
+      const dataConclusao = getDataConclusaoAlteracao(a);
+      return Boolean(dataConclusao && pertenceAoPeriodo(dataConclusao));
+    });
+    const alteracoesSolicitadasPeriodoGabarito = todasAlteracoesGabarito.filter(a =>
+      pertenceAoPeriodo(a.data)
+    );
+    const alteracoesGabaritoMap = new Map<string, typeof todasAlteracoesGabarito[number]>();
+    [
+      ...alteracoesAtivasGabarito,
+      ...alteracoesConcluidasPeriodoGabarito,
+      ...alteracoesSolicitadasPeriodoGabarito,
+    ].forEach(a => {
+      const key = `${a.gabarito.id}:${a.id ?? `${a.revisao}:${a.data}`}`;
+      alteracoesGabaritoMap.set(key, a);
+    });
+    const alteracoesGabaritoEscopo = Array.from(alteracoesGabaritoMap.values());
+    const resumoAlteracoesGabarito = (tipo: 'Melhoria' | 'Manutenção') => {
+      const escopo = alteracoesGabaritoEscopo.filter(a =>
+        (a.tipo_classificacao || 'Melhoria') === tipo
+      );
+      const ativas = alteracoesAtivasGabarito.filter(a =>
+        (a.tipo_classificacao || 'Melhoria') === tipo
+      );
+      const concluidas = alteracoesConcluidasPeriodoGabarito.filter(a =>
+        (a.tipo_classificacao || 'Melhoria') === tipo
+      );
+      const statusCounts = new Map<string, number>();
+      escopo.forEach(a => {
+        const status = a.status || 'Projeto';
+        statusCounts.set(status, (statusCounts.get(status) || 0) + 1);
+      });
+      const statusOrder = ['Projeto', 'Iniciado', 'Em Execução', 'Fabricação', 'Fabricação/Execução', 'Tryout', 'Concluído', 'Liberado', 'Cancelado'];
+      return {
+        tipo,
+        count: escopo.length,
+        hours: escopo.reduce((total, a) => total + (Number(a.horas) || 0), 0),
+        cost: escopo.reduce((total, a) => total + getCustoAlteracao(a), 0),
+        activeCount: ativas.length,
+        activeHours: ativas.reduce((total, a) => total + (Number(a.horas) || 0), 0),
+        activeCost: ativas.reduce((total, a) => total + getCustoAlteracao(a), 0),
+        completedCount: concluidas.length,
+        completedHours: concluidas.reduce((total, a) => total + (Number(a.horas) || 0), 0),
+        completedCost: concluidas.reduce((total, a) => total + getCustoAlteracao(a), 0),
+        statusCounts: Array.from(statusCounts.entries())
+          .map(([status, value]) => ({ status, value, color: statusColorHex(status) }))
+          .sort((a, b) => {
+            const aIndex = statusOrder.indexOf(a.status);
+            const bIndex = statusOrder.indexOf(b.status);
+            if (aIndex < 0 && bIndex < 0) return a.status.localeCompare(b.status);
+            if (aIndex < 0) return 1;
+            if (bIndex < 0) return -1;
+            return aIndex - bIndex;
+          }),
+      };
+    };
+    const resumoAlteracoesPorClassificacao = [
+      resumoAlteracoesGabarito('Melhoria'),
+      resumoAlteracoesGabarito('Manutenção'),
+    ];
 
     const melhoriasNormalizadas = melhorias.map(m => {
       let custo = Number(m.custo_implementacao) || 0;
@@ -1656,6 +1915,7 @@ export const Indicadores: React.FC = () => {
       .sort((a, b) => b.roiLiquido - a.roiLiquido);
 
     return {
+      melhoriasNormalizadas,
       filtradas,
       escopoPeriodo,
       implementadas,
@@ -1675,8 +1935,10 @@ export const Indicadores: React.FC = () => {
       evolucao,
       ranking,
       ganhoAnual,
+      alteracoesGabaritoEscopo,
+      resumoAlteracoesPorClassificacao,
     };
-  }, [melhorias, projetosInfra, pertenceAoPeriodo, mesesEvolucao, mesAnteriorInfo.key]);
+  }, [melhorias, gabaritos, projetosInfra, pertenceAoPeriodo, mesesEvolucao, mesAnteriorInfo.key]);
 
   // =========================================================================
   // 4. CONSOLIDAÇÃO: PROJETOS DE INFRAESTRUTURA
@@ -1685,11 +1947,24 @@ export const Indicadores: React.FC = () => {
     const calcInfra = (p: ProjetoInfraRaw) => {
       const hProj = Number(p.horas_projeto) || 0;
       const hCad = Number(p.horas_cadastro) || 0;
-      const hExec = Number(p.horas_execucao) || 0;
-      const hTotal = (hProj + hCad + hExec) || (Number(p.horas) || 0);
+      const hExec = Number(p.horas_montagem) || 0;
+      const horasPorEtapa = hProj + hCad + hExec;
+      const horasTotalBanco = Number(p.horas_total);
+      const hTotal = Number.isFinite(horasTotalBanco) && (horasTotalBanco > 0 || horasPorEtapa === 0)
+        ? horasTotalBanco
+        : horasPorEtapa;
       const material = Number(p.custo_material) || 0;
-      const maoObra = hTotal * CUSTO_HORA_ENGENHARIA;
-      return { hProj, hCad, hExec, hTotal, material, maoObra, total: material + maoObra };
+      const maoObraBanco = Number(p.custo_mao_obra);
+      const maoObraCalculada = hTotal * CUSTO_HORA_ENGENHARIA;
+      const maoObra = Number.isFinite(maoObraBanco) && (maoObraBanco > 0 || hTotal === 0)
+        ? maoObraBanco
+        : maoObraCalculada;
+      const valorBanco = Number(p.valor_imobilizado);
+      const totalCalculado = material + maoObra;
+      const total = Number.isFinite(valorBanco) && (valorBanco > 0 || totalCalculado === 0)
+        ? valorBanco
+        : totalCalculado;
+      return { hProj, hCad, hExec, hTotal, material, maoObra, total };
     };
 
     const todosComCalc = projetosInfra.map(p => ({
@@ -1706,46 +1981,63 @@ export const Indicadores: React.FC = () => {
     filtrados.forEach(p => mapaEscopo.set(p.id, p));
     concluidos.forEach(p => mapaEscopo.set(p.id, p));
     const escopoPeriodo = Array.from(mapaEscopo.values());
+    const mapaEscopoIndicadores = new Map<number, (typeof todosComCalc)[number]>();
+    todosComCalc
+      .filter(p => !p.dataConc && !isInfraCancelado(p.status_atual))
+      .forEach(p => mapaEscopoIndicadores.set(p.id, p));
+    concluidos.forEach(p => mapaEscopoIndicadores.set(p.id, p));
+    const escopoIndicadores = Array.from(mapaEscopoIndicadores.values());
 
-    const emAndamento = todosComCalc.filter(p => p.status_atual !== 'Concluído');
+    const emAndamento = todosComCalc.filter(p => !p.dataConc && !isInfraCancelado(p.status_atual));
 
-    const totalMaterial = escopoPeriodo.reduce((acc, p) => acc + p.calc.material, 0);
-    const totalMaoObra = escopoPeriodo.reduce((acc, p) => acc + p.calc.maoObra, 0);
-    const totalImobilizado = totalMaterial + totalMaoObra;
-
+    const totalMaterialPeriodo = concluidos.reduce((acc, p) => acc + p.calc.material, 0);
+    const totalMaoObraPeriodo = concluidos.reduce((acc, p) => acc + p.calc.maoObra, 0);
     const valorProntoCapitalizar = concluidos.reduce((acc, p) => acc + p.calc.total, 0);
+    const totalMaterialWIP = emAndamento.reduce((acc, p) => acc + p.calc.material, 0);
+    const totalMaoObraWIP = emAndamento.reduce((acc, p) => acc + p.calc.maoObra, 0);
     const valorEmObraWIP = emAndamento.reduce((acc, p) => acc + p.calc.total, 0);
+    const totalMaterial = totalMaterialPeriodo + totalMaterialWIP;
+    const totalMaoObra = totalMaoObraPeriodo + totalMaoObraWIP;
+    const totalImobilizado = valorProntoCapitalizar + valorEmObraWIP;
 
-    const horasProjTotal = escopoPeriodo.reduce((acc, p) => acc + p.calc.hProj, 0);
-    const horasCadTotal = escopoPeriodo.reduce((acc, p) => acc + p.calc.hCad, 0);
-    const horasExecTotal = escopoPeriodo.reduce((acc, p) => acc + p.calc.hExec, 0);
-    const horasTotais = escopoPeriodo.reduce((acc, p) => acc + p.calc.hTotal, 0);
+    const horasProjTotal = escopoIndicadores.reduce((acc, p) => acc + p.calc.hProj, 0);
+    const horasCadTotal = escopoIndicadores.reduce((acc, p) => acc + p.calc.hCad, 0);
+    const horasExecTotal = escopoIndicadores.reduce((acc, p) => acc + p.calc.hExec, 0);
+    const horasConcluidasPeriodo = concluidos.reduce((acc, p) => acc + p.calc.hTotal, 0);
+    const horasWIP = emAndamento.reduce((acc, p) => acc + p.calc.hTotal, 0);
+    const horasTotais = horasConcluidasPeriodo + horasWIP;
 
-    const statusDist = [
-      { name: 'Projeto', value: escopoPeriodo.filter(p => (p.status_atual || 'Projeto') === 'Projeto').length, color: '#0284c7' },
-      { name: 'Fabricação/Execução', value: escopoPeriodo.filter(p => p.status_atual === 'Fabricação/Execução').length, color: '#2563eb' },
-      { name: 'Concluído', value: concluidos.length, color: '#16a34a' },
-    ];
+    const statusCounts = new Map<string, number>();
+    escopoIndicadores.forEach(p => {
+      const status = p.dataConc ? 'Concluído' : (p.status_atual || 'Projeto');
+      statusCounts.set(status, (statusCounts.get(status) || 0) + 1);
+    });
+    const statusDist = Array.from(statusCounts.entries())
+      .map(([name, value]) => ({ name, value, color: statusColorHex(name) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
 
     const evolucao = mesesEvolucao.map(m => {
-      const abertosMes = todosComCalc.filter(p => toYearMonthKey(parseSystemDate(p.data_criacao)) === m.key);
       const concluidosMes = todosComCalc.filter(p => toYearMonthKey(parseSystemDate(p.dataConc)) === m.key);
       return {
         mes: m.label,
         key: m.key,
-        Materiais: Number(abertosMes.reduce((acc, x) => acc + x.calc.material, 0).toFixed(2)),
-        EngenhariaInterna: Number(abertosMes.reduce((acc, x) => acc + x.calc.maoObra, 0).toFixed(2)),
+        Materiais: Number(concluidosMes.reduce((acc, x) => acc + x.calc.material, 0).toFixed(2)),
+        EngenhariaInterna: Number(concluidosMes.reduce((acc, x) => acc + x.calc.maoObra, 0).toFixed(2)),
         ProjetosConcluidos: concluidosMes.length,
         CapexCapitalizadoMes: Number(concluidosMes.reduce((acc, x) => acc + x.calc.total, 0).toFixed(2)),
       };
     });
 
-    const ranking = [...escopoPeriodo].sort((a, b) => b.calc.total - a.calc.total || b.calc.hTotal - a.calc.hTotal);
+    const buildRanking = (items: typeof escopoIndicadores) => [...items]
+      .sort((a, b) => b.calc.total - a.calc.total || b.calc.hTotal - a.calc.hTotal);
+    const ranking = buildRanking(escopoPeriodo);
+    const rankingIndicadores = buildRanking(escopoIndicadores);
 
     return {
       todosComCalc,
       filtrados,
       escopoPeriodo,
+      escopoIndicadores,
       concluidos,
       concluidosMesAnt,
       emAndamento,
@@ -1754,13 +2046,21 @@ export const Indicadores: React.FC = () => {
       totalImobilizado,
       valorProntoCapitalizar,
       valorEmObraWIP,
+      totalMaterialPeriodo,
+      totalMaoObraPeriodo,
+      totalMaterialWIP,
+      totalMaoObraWIP,
       horasProjTotal,
       horasCadTotal,
       horasExecTotal,
+      horasConcluidasPeriodo,
+      horasWIP,
       horasTotais,
       statusDist,
+      statusDistTotal: escopoIndicadores.length,
       evolucao,
       ranking,
+      rankingIndicadores,
     };
   }, [projetosInfra, pertenceAoPeriodo, mesesEvolucao, mesAnteriorInfo.key]);
 
@@ -1770,34 +2070,44 @@ export const Indicadores: React.FC = () => {
       value: 'kanban' as ModuloBI,
       label: 'Kanban',
       icon: 'bi-kanban',
-      badge: <span className="hc-tab-count" title={`${biKanban.totalConcluidosPeriodo} concluídos no período`}>{biKanban.totalConcluidosPeriodo}</span>,
+      badge: biKanban.emAberto.length > 0
+        ? <span className="hc-tab-count" title={`${biKanban.emAberto.length} demandas ativas no fluxo`}>{biKanban.emAberto.length}</span>
+        : null,
     },
     {
       value: 'gabaritos' as ModuloBI,
       label: 'Gabaritos',
       icon: 'bi-tools',
-      badge: <span className="hc-tab-count" title={`${biGabaritos.totalEntregasPeriodo} concluídos no período / total analisado`}>{biGabaritos.totalEntregasPeriodo}</span>,
+      badge: biGabaritos.totalEntregasPeriodo > 0
+        ? <span className="hc-tab-count" title={`${biGabaritos.totalEntregasPeriodo} concluídos no período / total analisado`}>{biGabaritos.totalEntregasPeriodo}</span>
+        : null,
     },
     {
       value: 'compras_ops' as ModuloBI,
       label: 'Compras & OPs',
       icon: 'bi-cart3',
-      badge: <span className="hc-tab-count" title={`${biComprasOps.totalEntregasPeriodo} concluídos no período`}>{biComprasOps.totalEntregasPeriodo}</span>,
+      badge: biComprasOps.totalEntregasPeriodo > 0
+        ? <span className="hc-tab-count" title={`${biComprasOps.totalEntregasPeriodo} concluídos no período`}>{biComprasOps.totalEntregasPeriodo}</span>
+        : null,
     },
     {
       value: 'melhorias' as ModuloBI,
       label: 'Melhorias',
       icon: 'bi-lightbulb',
-      badge: <span className="hc-tab-count" title={`${biMelhorias.implementadas.length} implementadas no período`}>{biMelhorias.implementadas.length}</span>,
+      badge: biMelhorias.implementadas.length > 0
+        ? <span className="hc-tab-count" title={`${biMelhorias.implementadas.length} implementadas no período`}>{biMelhorias.implementadas.length}</span>
+        : null,
     },
     {
       value: 'infra' as ModuloBI,
       label: 'Projetos de Infra',
       icon: 'bi-buildings',
-      badge: <span className="hc-tab-count" title={`${biInfra.concluidos.length} concluídos no período`}>{biInfra.concluidos.length}</span>,
+      badge: biInfra.concluidos.length > 0
+        ? <span className="hc-tab-count" title={`${biInfra.concluidos.length} concluídos no período`}>{biInfra.concluidos.length}</span>
+        : null,
     },
   ]), [
-    biKanban.totalConcluidosPeriodo,
+    biKanban.emAberto.length,
     biGabaritos.totalEntregasPeriodo,
     biComprasOps.totalEntregasPeriodo,
     biMelhorias.implementadas.length,
@@ -1830,6 +2140,7 @@ export const Indicadores: React.FC = () => {
   // =========================================================================
   const abrirDrilldownConclusoesMesKanban = useCallback((monthKey: string | null, monthLabel: string, subcat: 'todos' | 'Processo' | 'Dispositivo' | 'Melhoria' | 'Layout' | 'Rotina' | 'subtarefas') => {
     setBuscaDrilldown('');
+    setFiltroRapidoDrilldown('all');
     setIsMatrizGeralOpen(false);
     const matchMes = (raw?: string | null) => {
       if (!raw) return false;
@@ -1847,36 +2158,56 @@ export const Indicadores: React.FC = () => {
       if (subcat === 'subtarefas' && !isSub) return;
       if (subcat !== 'todos' && subcat !== 'subtarefas') {
         if (isSub) return;
-        if ((t.tag || 'Processo') !== subcat) return;
+        if (normalizarTagKanban(t) !== subcat) return;
       }
 
       const listCheck = (t.checklists && t.checklists.length > 0) ? t.checklists : (t.subtasks || []);
       const totalCheck = listCheck.length;
       const concluidosCheck = listCheck.filter(c => c.completed).length;
       const nomesResp = (t.assignees || []).map(u => u.name).filter(Boolean).join(', ') || 'Não atribuído';
+      const prazo = t.dueDate ? parseSystemDate(t.dueDate) : null;
+      const dataConclusao = parseSystemDate(dc);
+      let dueDateState: DrilldownRow['dueDateState'] = t.dueDate ? 'neutral' : 'none';
+      let daysOverdue: number | undefined;
+      let dueDateLabel = t.dueDate ? `Prazo: ${formatDateBR(t.dueDate)}` : 'Sem prazo';
+      if (prazo && dataConclusao) {
+        const atrasoDias = Math.floor((new Date(dataConclusao.getFullYear(), dataConclusao.getMonth(), dataConclusao.getDate()).getTime() - new Date(prazo.getFullYear(), prazo.getMonth(), prazo.getDate()).getTime()) / (1000 * 3600 * 24));
+        if (atrasoDias > 0) {
+          dueDateState = 'overdue';
+          daysOverdue = atrasoDias;
+          dueDateLabel = `${atrasoDias}d atrasado · ${formatDateBR(t.dueDate)}`;
+        }
+      }
 
       linhas.push({
         id: `kanban-conc-${t.id}`,
         codigo: t.tag || (isSub ? 'Subtarefa' : 'Processo'),
         titulo: t.title || 'Demanda sem título',
-        subtitulo: `Resp.: ${nomesResp} · Prazo: ${t.dueDate ? formatDateBR(t.dueDate) : 'Sem prazo'}`,
+        subtitulo: `Resp.: ${nomesResp} · Prioridade: ${t.priority || 'Média'}`,
         categoria: isSub ? 'Subtarefa Vinculada' : `Demanda Principal (${t.tag || 'Processo'})`,
-        valorPrincipal: totalCheck > 0 ? `${concluidosCheck}/${totalCheck} checks` : `Prioridade: ${t.priority || 'Média'}`,
-        valorSecundario: `Prioridade: ${t.priority || 'Média'}`,
+        valorPrincipal: totalCheck > 0 ? `${concluidosCheck}/${totalCheck} checks` : 'Sem checklist',
         data: formatDateBR(dc),
         status: 'Concluído',
         statusColor: '#16a34a',
+        kanbanTaskId: String(t.id),
+        checklistTotal: totalCheck,
+        checklistCompleted: concluidosCheck,
+        priority: t.priority || 'Média',
+        dueDateState,
+        dueDateLabel,
+        daysOverdue,
       });
     });
 
     if (subcat === 'todos' || subcat === 'Rotina') {
       rotinaLogs.forEach(l => {
-        const dtRef = l.data_execucao || l.data_prevista;
+        const dtRef = l.data_execucao;
         if (!dtRef || !matchMes(dtRef)) return;
         const tRef = kanbanTasks.find(t => String(t.id) === String(l.tarefa_id));
         const freq = tRef?.frequencia || l.frequencia || 'semanal';
         linhas.push({
           id: `kanban-rotina-log-${l.id}`,
+          kanbanTaskId: tRef ? String(tRef.id) : undefined,
           codigo: 'Rotina',
           titulo: tRef?.title || l.tarefa_titulo || 'Rotina Operacional',
           subtitulo: `Check-in: ${l.usuario_nome || 'Equipe'} · Prevista: ${l.data_prevista ? formatDateBR(l.data_prevista) : '—'}`,
@@ -1891,17 +2222,18 @@ export const Indicadores: React.FC = () => {
     }
 
     setDrilldown({
+      tipo: 'completed',
       titulo: `Tarefas Concluídas no Kanban — ${monthLabel}`,
       subtitulo: subcat === 'todos' ? 'Todas as tarefas, subtarefas e rotinas finalizadas no período' : `Filtro: ${subcat}`,
-      resumoBadge: `${linhas.length} concluída(s)`,
+      resumoBadge: pluralize(linhas.length, 'concluída', 'concluídas'),
       rotaModulo: '/kanban',
       labelBotaoModulo: 'Ir para o Kanban',
-      colunas: { codigo: 'Tag', titulo: 'Demanda & Responsáveis', categoria: 'Classificação', metrica: 'Checklist / Prioridade' },
+      colunas: { codigo: 'Tag', titulo: 'Demanda & Responsáveis', categoria: 'Classificação', metrica: 'Checklist / Prazo' },
       linhas,
     });
   }, [kanbanTasks, rotinaLogs, pertenceAoPeriodo]);
 
-  const abrirDrilldownConclusoesMesGab = useCallback((monthKey: string | null, monthLabel: string, subcat: 'todos' | 'P' | 'M' | 'G' | 'melhoria' | 'manutencao') => {
+  const abrirDrilldownConclusoesMesGab = useCallback((monthKey: string | null, monthLabel: string, subcat: 'todos' | 'base' | 'alteracoes' | 'melhoria' | 'manutencao') => {
     setBuscaDrilldown('');
     setIsMatrizGeralOpen(false);
     const matchMes = (raw?: string | null) => {
@@ -1911,19 +2243,18 @@ export const Indicadores: React.FC = () => {
 
     const linhas: DrilldownRow[] = [];
 
-    if (subcat === 'todos' || subcat === 'P' || subcat === 'M' || subcat === 'G') {
+    if (subcat === 'todos' || subcat === 'base') {
       gabaritos.forEach(g => {
         const dc = getDataConclusaoGabarito(g);
-        const porte = g.tamanho || 'M';
-        if (dc && matchMes(dc) && (subcat === 'todos' || porte === subcat)) {
-          const valorImob = (Number(g.custo_base_total ?? g.valor_total) || 0) + (Number(g.custo_alteracoes_total) || 0);
-          const hItem = (Number(g.horas_projeto) || 0) + (Number(g.horas_cadastro) || 0) + (Number(g.horas_execucao) || 0);
+        if (dc && matchMes(dc)) {
+          const valorImob = getCustoBaseGabarito(g);
+          const hItem = getHorasBaseGabarito(g);
           linhas.push({
             id: `gab-conc-${g.id}`,
             codigo: g.referencia?.trim() || 'Sem ref.',
             titulo: g.nome || 'Dispositivo sem nome cadastrado',
-            subtitulo: `Aberto em: ${formatDateBR(g.data_criacao)} · ${g.conjunto || 'Sem conjunto'}`,
-            categoria: `Gabarito Base (Porte ${porte})`,
+            subtitulo: `Aberto em: ${formatDateBR(g.data_criacao)} · ${g.conjunto || 'Sem conjunto'}${g.modelo_maquina?.trim() ? ` · Máquina: ${g.modelo_maquina}` : ''}`,
+            categoria: 'Gabarito Base',
             valorPrincipal: formatBRL(valorImob),
             valorSecundario: `${hItem.toFixed(1)}h totais`,
             data: formatDateBR(dc),
@@ -1934,22 +2265,23 @@ export const Indicadores: React.FC = () => {
       });
     }
 
-    if (subcat === 'todos' || subcat === 'melhoria' || subcat === 'manutencao') {
+    if (subcat === 'todos' || subcat === 'alteracoes' || subcat === 'melhoria' || subcat === 'manutencao') {
       gabaritos.forEach(g => {
         (g.lista_alteracoes || []).forEach((a, idx) => {
           const dc = getDataConclusaoAlteracao(a);
           const tipo = a.tipo_classificacao || 'Melhoria';
           const okTipo =
             subcat === 'todos' ||
+            subcat === 'alteracoes' ||
             (subcat === 'melhoria' && tipo === 'Melhoria') ||
             (subcat === 'manutencao' && tipo === 'Manutenção');
           if (dc && matchMes(dc) && okTipo) {
-            const custo = Number(a.custo_total_alteracao) || ((Number(a.mp_custo_transformacao) || 0) + (Number(a.horas) || 0) * CUSTO_HORA_ENGENHARIA);
+            const custo = getCustoAlteracao(a);
             linhas.push({
               id: `alt-conc-${g.id}-${idx}`,
               codigo: g.referencia?.trim() || `ID #${g.id}`,
               titulo: a.motivo || 'Intervenção concluída',
-              subtitulo: `${a.revisao} ·Solic.: ${formatDateBR(a.data)}`,
+              subtitulo: `${g.referencia?.trim() || 'Sem referência'} · ${g.nome || 'Gabarito'} · ${a.revisao} · Solic.: ${formatDateBR(a.data)}`,
               categoria: `Alteração (${tipo})`,
               valorPrincipal: formatBRL(custo),
               valorSecundario: `${(Number(a.horas) || 0).toFixed(1)}h apontadas`,
@@ -1965,7 +2297,7 @@ export const Indicadores: React.FC = () => {
     setDrilldown({
       titulo: `Entregas Concluídas de Gabaritos — ${monthLabel}`,
       subtitulo: 'Dispositivos e intervenções efetivamente finalizados no período selecionado',
-      resumoBadge: `${linhas.length} concluído(s)`,
+      resumoBadge: pluralize(linhas.length, 'concluído', 'concluídos'),
       rotaModulo: '/gabaritos',
       labelBotaoModulo: 'Abrir Módulo de Gabaritos',
       colunas: { codigo: 'Referência', titulo: 'Dispositivo / Intervenção', categoria: 'Subcategoria', metrica: 'Custo & Horas' },
@@ -1996,8 +2328,8 @@ export const Indicadores: React.FC = () => {
             titulo: c.descricao || 'Solicitação concluída',
             subtitulo: `Solicitada em: ${formatDateBR(c.data_solicitacao)}`,
             categoria: `Compra · ${setor}`,
-            valorPrincipal: lead !== null ? `Ciclo: ${lead} dia(s)` : 'Concluída',
-            valorSecundario: c.oc_recebida ? `OC Rec.: ${c.oc_recebida}` : 'Baixa efetuada',
+            valorPrincipal: lead !== null ? `Ciclo: ${pluralize(lead, 'dia', 'dias')}` : 'Concluída',
+            valorSecundario: 'Solicitação concluída',
             data: formatDateBR(dc),
             status: 'Concluída',
             statusColor: '#16a34a',
@@ -2017,7 +2349,7 @@ export const Indicadores: React.FC = () => {
             titulo: o.descricao || 'OP finalizada',
             subtitulo: `Solicitada em: ${formatDateBR(o.data_solicitacao)}`,
             categoria: `OP · Ref: ${o.referencia?.trim() || 'Sem ref.'}`,
-            valorPrincipal: lead !== null ? `Ciclo: ${lead} dia(s)` : 'Finalizada',
+            valorPrincipal: lead !== null ? `Ciclo: ${pluralize(lead, 'dia', 'dias')}` : 'Finalizada',
             valorSecundario: `Registro #${o.id}`,
             data: formatDateBR(dc),
             status: 'Finalizado',
@@ -2030,7 +2362,7 @@ export const Indicadores: React.FC = () => {
     setDrilldown({
       titulo: `Compras & OPs Concluídas — ${monthLabel}`,
       subtitulo: 'Solicitações de compra concluídas e ordens de produção finalizadas no período',
-      resumoBadge: `${linhas.length} concluída(s)`,
+      resumoBadge: pluralize(linhas.length, 'concluída', 'concluídas'),
       rotaModulo: '/compras',
       labelBotaoModulo: 'Abrir Compras e OPs',
       colunas: { codigo: 'OC / Lote', titulo: 'Descrição & Abertura', categoria: 'Tipo & Setor', metrica: 'Lead Time' },
@@ -2047,7 +2379,7 @@ export const Indicadores: React.FC = () => {
     };
 
     const linhas: DrilldownRow[] = [];
-    melhorias.forEach(m => {
+    biMelhorias.melhoriasNormalizadas.forEach(m => {
       const dc = getDataConclusaoMelhoria(m);
       const cat = m.tipo_impacto || 'Redução de Custo';
       if (dc && matchMes(dc) && (!categoriaImpacto || cat === categoriaImpacto)) {
@@ -2071,13 +2403,13 @@ export const Indicadores: React.FC = () => {
     setDrilldown({
       titulo: `Melhorias Implementadas — ${monthLabel}`,
       subtitulo: categoriaImpacto ? `Categoria: ${categoriaImpacto}` : 'Todas as frentes operacionais concluídas no período',
-      resumoBadge: `${linhas.length} implementada(s)`,
+      resumoBadge: pluralize(linhas.length, 'implementada', 'implementadas'),
       rotaModulo: '/melhorias-processo',
       labelBotaoModulo: 'Abrir Melhorias de Processo',
       colunas: { codigo: 'Setor / Vínculo', titulo: 'Melhoria & Registro', categoria: 'Categoria de Impacto', metrica: 'ROI Anual Líquido' },
       linhas,
     });
-  }, [melhorias, pertenceAoPeriodo, biMelhorias]);
+  }, [pertenceAoPeriodo, biMelhorias]);
 
   const abrirDrilldownConclusoesMesInfra = useCallback((monthKey: string | null, monthLabel: string, faixa: 'todos' | 'ate5k' | '5ka25k' | 'acima25k') => {
     setBuscaDrilldown('');
@@ -2098,7 +2430,7 @@ export const Indicadores: React.FC = () => {
     setDrilldown({
       titulo: `Projetos de Infraestrutura Concluídos — ${monthLabel}`,
       subtitulo: 'Ativos finalizados e prontos para capitalização contábil',
-      resumoBadge: `${filtradosMes.length} projeto(s) · ${formatBRL(filtradosMes.reduce((a, p) => a + p.calc.total, 0))}`,
+      resumoBadge: `${pluralize(filtradosMes.length, 'projeto', 'projetos')} · ${formatBRL(filtradosMes.reduce((a, p) => a + p.calc.total, 0))}`,
       rotaModulo: '/projetos-melhoria',
       labelBotaoModulo: 'Abrir Projetos de Infraestrutura',
       colunas: { codigo: 'Referência', titulo: 'Projeto & Abertura', categoria: 'Composição CAPEX', metrica: 'Valor Capitalizado' },
@@ -2133,20 +2465,20 @@ export const Indicadores: React.FC = () => {
     };
 
     const processoRow = buildCounts(mKey =>
-      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && (t.tag || 'Processo') === 'Processo' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length
+      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && normalizarTagKanban(t) === 'Processo' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length
     );
     const dispositivoRow = buildCounts(mKey =>
-      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && t.tag === 'Dispositivo' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length
+      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && normalizarTagKanban(t) === 'Dispositivo' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length
     );
     const melhoriaRow = buildCounts(mKey =>
-      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && t.tag === 'Melhoria' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length
+      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && normalizarTagKanban(t) === 'Melhoria' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length
     );
     const layoutRow = buildCounts(mKey =>
-      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && t.tag === 'Layout' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length
+      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && normalizarTagKanban(t) === 'Layout' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length
     );
     const rotinaRow = buildCounts(mKey =>
-      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && t.tag === 'Rotina' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length +
-      rotinaLogs.filter(l => toYearMonthKey(parseSystemDate(l.data_execucao || l.data_prevista)) === mKey).length
+      kanbanTasks.filter(t => !t.parentId && t.columnId === 'concluido' && normalizarTagKanban(t) === 'Rotina' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length +
+      rotinaLogs.filter(l => toYearMonthKey(parseSystemDate(l.data_execucao)) === mKey).length
     );
     const subtarefasRow = buildCounts(mKey =>
       kanbanTasks.filter(t => Boolean(t.parentId) && t.columnId === 'concluido' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === mKey).length
@@ -2176,9 +2508,7 @@ export const Indicadores: React.FC = () => {
       return { valoresPorMes, total };
     };
 
-    const pRow = buildCounts(mKey => gabaritos.filter(g => (g.tamanho === 'P') && toYearMonthKey(parseSystemDate(getDataConclusaoGabarito(g))) === mKey).length);
-    const mRow = buildCounts(mKey => gabaritos.filter(g => ((g.tamanho || 'M') === 'M') && toYearMonthKey(parseSystemDate(getDataConclusaoGabarito(g))) === mKey).length);
-    const gRow = buildCounts(mKey => gabaritos.filter(g => (g.tamanho === 'G') && toYearMonthKey(parseSystemDate(getDataConclusaoGabarito(g))) === mKey).length);
+    const baseRow = buildCounts(mKey => gabaritos.filter(g => toYearMonthKey(parseSystemDate(getDataConclusaoGabarito(g))) === mKey).length);
     const melRow = buildCounts(mKey => {
       let n = 0;
       gabaritos.forEach(g => (g.lista_alteracoes || []).forEach(a => {
@@ -2202,9 +2532,7 @@ export const Indicadores: React.FC = () => {
     });
 
     const linhas: LinhaMatrizBI[] = [
-      { id: 'gab-p', nome: 'Gabarito Base — Porte Pequeno (P)', corDot: '#0284c7', ...pRow, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'P') },
-      { id: 'gab-m', nome: 'Gabarito Base — Porte Médio (M)', corDot: '#2563eb', ...mRow, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'M') },
-      { id: 'gab-g', nome: 'Gabarito Base — Porte Grande (G)', corDot: '#7c3aed', ...gRow, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'G') },
+      { id: 'gab-base', nome: 'Gabarito Base (Concluídos)', corDot: '#2563eb', ...baseRow, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'base') },
       { id: 'gab-mel', nome: 'Alterações — Melhoria Técnica', corDot: '#16a34a', ...melRow, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'melhoria') },
       { id: 'gab-man', nome: 'Alterações — Manutenção Corretiva', corDot: '#d97706', ...manRow, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'manutencao') },
     ];
@@ -2336,7 +2664,7 @@ export const Indicadores: React.FC = () => {
 
     const kanbanRow = sumRow(k =>
       kanbanTasks.filter(t => t.columnId === 'concluido' && toYearMonthKey(parseSystemDate(getDataConclusaoKanbanTask(t))) === k).length +
-      rotinaLogs.filter(l => toYearMonthKey(parseSystemDate(l.data_execucao || l.data_prevista)) === k).length
+      rotinaLogs.filter(l => toYearMonthKey(parseSystemDate(l.data_execucao)) === k).length
     );
     const gabBase = sumRow(k => gabaritos.filter(g => toYearMonthKey(parseSystemDate(getDataConclusaoGabarito(g))) === k).length);
     const gabAlt = sumRow(k => {
@@ -2352,9 +2680,9 @@ export const Indicadores: React.FC = () => {
     const inf = sumRow(k => biInfra.todosComCalc.filter(p => p.dataConc && toYearMonthKey(parseSystemDate(p.dataConc)) === k).length);
 
     return [
-      { id: 'all-kanban', nome: 'Kanban — Tarefas & Subtarefas Concluídas', corDot: '#0891b2', ...kanbanRow, onClickCelula: (k, l) => abrirDrilldownConclusoesMesKanban(k, l, 'todos') },
-      { id: 'all-gab', nome: 'Gabaritos — Projetos Base', corDot: '#2563eb', ...gabBase, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'todos') },
-      { id: 'all-alt', nome: 'Gabaritos — Melhorias & Manutenções', corDot: '#d97706', ...gabAlt, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'todos') },
+      { id: 'all-kanban', nome: 'Kanban — Tarefas, Subtarefas & Check-ins', corDot: '#0891b2', ...kanbanRow, onClickCelula: (k, l) => abrirDrilldownConclusoesMesKanban(k, l, 'todos') },
+      { id: 'all-gab', nome: 'Gabaritos — Projetos Base', corDot: '#2563eb', ...gabBase, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'base') },
+      { id: 'all-alt', nome: 'Gabaritos — Melhorias & Manutenções', corDot: '#d97706', ...gabAlt, onClickCelula: (k, l) => abrirDrilldownConclusoesMesGab(k, l, 'alteracoes') },
       { id: 'all-comp', nome: 'Compras — Solicitações Concluídas', corDot: '#0284c7', ...comp, onClickCelula: (k, l) => abrirDrilldownConclusoesMesComprasOps(k, l, 'compras') },
       { id: 'all-ops', nome: 'OPs — Ordens de Produção Finalizadas', corDot: '#0d9488', ...op, onClickCelula: (k, l) => abrirDrilldownConclusoesMesComprasOps(k, l, 'ops') },
       { id: 'all-mel', nome: 'Melhorias de Processo — Implementadas', corDot: '#16a34a', ...mel, onClickCelula: (k, l) => abrirDrilldownConclusoesMesMelhorias(k, l, null) },
@@ -2452,6 +2780,7 @@ export const Indicadores: React.FC = () => {
       return;
     }
     setBuscaDrilldown('');
+    setFiltroRapidoDrilldown('all');
 
     let tarefasBase: KanbanTaskRaw[] = [];
     let tituloModal = '';
@@ -2460,13 +2789,13 @@ export const Indicadores: React.FC = () => {
     if (filtro === 'abertas') {
       tarefasBase = biKanban.emAberto;
       tituloModal = 'Demandas Abertas & Carteira Ativa (WIP)';
-      subtituloModal = `${biKanban.emAberto.length} tarefa(s) em andamento nas colunas de Backlog, Execução e Validação`;
+      subtituloModal = `${pluralize(biKanban.emAberto.length, 'tarefa', 'tarefas')} em andamento nas colunas de Rotinas, Backlog, Execução e Validação`;
     } else if (filtro === 'orfas') {
       tarefasBase = biKanban.tarefasOrfas;
       tituloModal = 'Tarefas Órfãs (Sem Responsável Atribuído)';
-      subtituloModal = `${biKanban.tarefasOrfas.length} demanda(s) ativas sem nenhum membro responsável`;
+      subtituloModal = `${pluralize(biKanban.tarefasOrfas.length, 'demanda ativa', 'demandas ativas')} sem nenhum membro responsável`;
     } else if (filtro === 'checklists') {
-      tarefasBase = biKanban.tasksPrincipaisPeriodo.filter(t => {
+      tarefasBase = biKanban.emAberto.filter(t => {
         const list = (t.checklists && t.checklists.length > 0) ? t.checklists : (t.subtasks || []);
         return list.length > 0;
       });
@@ -2475,7 +2804,7 @@ export const Indicadores: React.FC = () => {
     } else if (filtro === 'atrasadas') {
       tarefasBase = biKanban.atrasadas;
       tituloModal = 'Demandas com Prazo Vencido (Atrasadas)';
-      subtituloModal = `${biKanban.atrasadas.length} tarefa(s) abertas com data de entrega anterior a hoje`;
+      subtituloModal = `${pluralize(biKanban.atrasadas.length, 'tarefa aberta', 'tarefas abertas')} com data de entrega anterior a hoje`;
     } else {
       tarefasBase = biKanban.tasksPrincipaisPeriodo;
       tituloModal = 'Inventário Geral de Tarefas do Kanban';
@@ -2502,9 +2831,10 @@ export const Indicadores: React.FC = () => {
     setDrilldown({
       titulo: tituloModal,
       subtitulo: subtituloModal,
-      resumoBadge: `${tarefasBase.length} tarefa(s)`,
+      resumoBadge: pluralize(tarefasBase.length, 'tarefa', 'tarefas'),
       rotaModulo: '/kanban',
       labelBotaoModulo: 'Ir para o Kanban',
+      tipo: filtro === 'abertas' || filtro === 'orfas' ? 'wip' : filtro === 'checklists' ? 'checklists' : filtro === 'atrasadas' ? 'overdue' : undefined,
       colunas: { codigo: 'Tag', titulo: 'Demanda & Responsáveis', categoria: 'Prioridade & Área', metrica: 'Checklist / Prazo' },
       linhas: tarefasBase.map(t => {
         const listCheck = (t.checklists && t.checklists.length > 0) ? t.checklists : (t.subtasks || []);
@@ -2517,50 +2847,92 @@ export const Indicadores: React.FC = () => {
         const stColor = colunasCores[colKey] || statusColorHex(t.columnId);
 
         let prazoDesc = t.dueDate ? `Prazo: ${formatDateBR(t.dueDate)}` : 'Sem prazo';
+        let dueDateState: DrilldownRow['dueDateState'] = t.dueDate ? 'neutral' : 'none';
+        let daysOverdue: number | undefined;
         if (t.dueDate) {
           const dt = parseSystemDate(t.dueDate);
           if (dt) {
             const dtOnly = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
             const diffDias = Math.round((dtOnly.getTime() - hojeDateOnly.getTime()) / (1000 * 3600 * 24));
             if (t.columnId !== 'concluido') {
-              if (diffDias < 0) prazoDesc = `${Math.abs(diffDias)}d atrasado (${formatDateBR(t.dueDate)})`;
-              else if (diffDias === 0) prazoDesc = `Vence hoje (${formatDateBR(t.dueDate)})`;
-              else prazoDesc = `${diffDias}d restantes (${formatDateBR(t.dueDate)})`;
+              if (diffDias < 0) {
+                dueDateState = 'overdue';
+                daysOverdue = Math.abs(diffDias);
+                prazoDesc = `${daysOverdue}d atrasado · ${formatDateBR(t.dueDate)}`;
+              } else if (diffDias === 0) {
+                dueDateState = 'today';
+                prazoDesc = `Vence hoje · ${formatDateBR(t.dueDate)}`;
+              } else {
+                dueDateState = 'upcoming';
+                prazoDesc = `${diffDias}d restantes · ${formatDateBR(t.dueDate)}`;
+              }
             }
           }
         }
 
         return {
           id: `kanban-${t.id}`,
+          kanbanTaskId: String(t.id),
           codigo: t.tag || 'Processo',
           titulo: t.title || 'Demanda sem título',
           subtitulo: `Resp.: ${nomesResp}`,
           categoria: `${t.priority || 'Média'} · ${t.area || 'Geral'}`,
-          valorPrincipal: totalCheck > 0 ? `${concluidosCheck}/${totalCheck} checks` : (t.priority || 'Média'),
+          valorPrincipal: totalCheck > 0 ? `${concluidosCheck}/${totalCheck} checks` : 'Sem checklist',
           valorSecundario: prazoDesc,
           data: t.dueDate ? formatDateBR(t.dueDate) : (t.startDate ? formatDateBR(t.startDate) : '--/--/----'),
           status: stName,
           statusColor: stColor,
+          checklistTotal: totalCheck,
+          checklistCompleted: concluidosCheck,
+          priority: t.priority || 'Média',
+          dueDateState,
+          dueDateLabel: prazoDesc,
+          daysOverdue,
         };
       }),
     });
   }, [biKanban, hoje, textoPeriodoAtivo, abrirDrilldownConclusoesMesKanban]);
 
   // Helpers para abrir Drill-downs ricos por módulo
-  const abrirDrilldownGabaritos = (filtro: 'todos' | 'capex' | 'horas' | 'alteracoes' | 'concluidos') => {
+  const abrirDrilldownGabaritos = (filtro: 'todos' | 'novos' | 'capex' | 'horas' | 'alteracoes' | 'concluidos') => {
     if (filtro === 'concluidos') {
       abrirDrilldownConclusoesMesGab(null, textoPeriodoAtivo, 'todos');
       return;
     }
     setBuscaDrilldown('');
+    if (filtro === 'novos') {
+      const linhas: DrilldownRow[] = biGabaritos.filtrados.map(g => ({
+        id: `gab-new-${g.id}`,
+        codigo: g.referencia?.trim() || 'Sem ref.',
+        titulo: g.nome || 'Dispositivo sem nome cadastrado',
+        subtitulo: `Criado em ${formatDateBR(g.data_criacao)} · ${g.conjunto?.trim() || 'Sem conjunto'}`,
+        categoria: `${g.qtd || 1} un.`,
+        valorPrincipal: formatBRL(getCustoBaseGabarito(g)),
+        valorSecundario: `${getHorasBaseGabarito(g).toFixed(1)}h`,
+        data: formatDateBR(g.data_criacao),
+        status: normalizeStatusGab(g.status_atual),
+        statusColor: statusColorHex(g.status_atual),
+      }));
+      setDrilldown({
+        titulo: `Gabaritos Criados — ${textoPeriodoAtivo}`,
+        subtitulo: 'Itens cuja data de criação está dentro do período selecionado',
+        resumoBadge: pluralize(linhas.length, 'gabarito', 'gabaritos'),
+        rotaModulo: '/gabaritos',
+        labelBotaoModulo: 'Abrir Módulo de Gabaritos',
+        colunas: { codigo: 'Referência', titulo: 'Dispositivo / Aplicação', categoria: 'Unidades', metrica: 'Custo Base & Horas' },
+        linhas,
+      });
+      return;
+    }
+
     if (filtro === 'alteracoes') {
-      const linhas: DrilldownRow[] = biGabaritos.todasAlteracoesPeriodo.map((a, idx) => {
-        const custo = Number(a.custo_total_alteracao) || ((Number(a.mp_custo_transformacao) || 0) + (Number(a.horas) || 0) * CUSTO_HORA_ENGENHARIA);
+      const linhas: DrilldownRow[] = biGabaritos.alteracoesEscopo.map((a, idx) => {
+        const custo = getCustoAlteracao(a);
         return {
-          id: `alt-${a.gabarito.id}-${idx}`,
+          id: `alt-${a.gabarito.id}-${a.id ?? idx}`,
           codigo: a.gabarito.referencia?.trim() || `ID #${a.gabarito.id}`,
           titulo: a.motivo || 'Intervenção sem descrição',
-          subtitulo: `${a.revisao} · ${a.gabarito.nome || 'Dispositivo'}`,
+          subtitulo: `${a.gabarito.referencia?.trim() || 'Sem referência'} · ${a.gabarito.nome || 'Dispositivo'} · ${a.revisao}`,
           categoria: a.tipo_classificacao || 'Melhoria',
           valorPrincipal: formatBRL(custo),
           valorSecundario: `${(Number(a.horas) || 0).toFixed(1)}h apontadas`,
@@ -2572,7 +2944,7 @@ export const Indicadores: React.FC = () => {
       setDrilldown({
         titulo: 'Intervenções em Gabaritos (Melhorias & Manutenções)',
         subtitulo: `Período: ${textoPeriodoAtivo}`,
-        resumoBadge: `${linhas.length} intervenção(ões)`,
+        resumoBadge: pluralize(linhas.length, 'intervenção', 'intervenções'),
         rotaModulo: '/gabaritos',
         labelBotaoModulo: 'Abrir Módulo de Gabaritos',
         colunas: { codigo: 'Gabarito', titulo: 'Motivo / Revisão', categoria: 'Classificação', metrica: 'Custo & Horas' },
@@ -2581,32 +2953,69 @@ export const Indicadores: React.FC = () => {
       return;
     }
 
-    const baseOrdenada = [...biGabaritos.ranking].sort((a, b) => {
-      if (filtro === 'horas') return b.hItem - a.hItem;
-      if (filtro === 'capex') return b.valorImob - a.valorImob;
-      return 0;
-    });
+    if (filtro === 'capex' || filtro === 'horas') {
+      const isHours = filtro === 'horas';
+      const linhasBase: DrilldownRow[] = biGabaritos.escopoStatusGabaritos.map(g => ({
+        id: `gab-${filtro}-${g.id}`,
+        codigo: g.referencia?.trim() || 'Sem ref.',
+        titulo: g.nome || 'Dispositivo sem nome cadastrado',
+        subtitulo: `${g.conjunto?.trim() ? `Aplicação: ${g.conjunto}` : 'Aplicação não informada'}${g.modelo_maquina?.trim() ? ` · Máquina: ${g.modelo_maquina}` : ''}`,
+        categoria: 'Gabarito Base',
+        valorPrincipal: isHours ? `${getHorasBaseGabarito(g).toFixed(1)}h` : formatBRL(getCustoBaseGabarito(g)),
+        valorSecundario: isHours ? formatBRL(getCustoBaseGabarito(g)) : `${getHorasBaseGabarito(g).toFixed(1)}h totais`,
+        data: getDataConclusaoGabarito(g) || g.data_criacao,
+        status: normalizeStatusGab(g.status_atual),
+        statusColor: statusColorHex(g.status_atual),
+      }));
+      const alteracoesRelevantes = biGabaritos.alteracoesEscopo.filter(a =>
+        isHours || (a.tipo_classificacao || 'Melhoria') === 'Melhoria'
+      );
+      const linhasAlteracoes: DrilldownRow[] = alteracoesRelevantes.map((a, idx) => ({
+        id: `alt-${filtro}-${a.gabarito.id}-${a.id ?? idx}`,
+        codigo: a.gabarito.referencia?.trim() || `ID #${a.gabarito.id}`,
+        titulo: a.motivo || 'Intervenção sem descrição',
+        subtitulo: `${a.gabarito.nome || 'Gabarito'} · ${a.revisao}`,
+        categoria: `Alteração (${a.tipo_classificacao || 'Melhoria'})`,
+        valorPrincipal: isHours ? `${(Number(a.horas) || 0).toFixed(1)}h` : formatBRL(getCustoAlteracao(a)),
+        valorSecundario: isHours ? formatBRL(getCustoAlteracao(a)) : `${(Number(a.horas) || 0).toFixed(1)}h apontadas`,
+        data: getDataConclusaoAlteracao(a) || a.data,
+        status: a.status || 'Projeto',
+        statusColor: statusColorHex(a.status),
+      }));
+      const linhas = [...linhasBase, ...linhasAlteracoes];
+      setDrilldown({
+        titulo: isHours ? 'Horas de Engenharia — Realizado + WIP' : 'CAPEX — Concluído no Período + WIP',
+        subtitulo: isHours
+          ? `Horas concluídas no período e horas acumuladas nos itens ativos (${textoPeriodoAtivo})`
+          : `Base concluída no período e melhorias capitalizáveis ativas (${textoPeriodoAtivo})`,
+        resumoBadge: isHours
+          ? `${pluralize(linhas.length, 'item', 'itens')} · ${biGabaritos.horasTotaisEngenharia.toFixed(1)}h`
+          : `${pluralize(linhas.length, 'item', 'itens')} · ${formatBRL(biGabaritos.capexTotal)}`,
+        rotaModulo: '/gabaritos',
+        labelBotaoModulo: 'Abrir Módulo de Gabaritos',
+        colunas: { codigo: 'Referência', titulo: 'Dispositivo / Intervenção', categoria: 'Tipo', metrica: isHours ? 'Horas & Custo' : 'CAPEX & Horas' },
+        linhas,
+      });
+      return;
+    }
+
+    const baseOrdenada = [...biGabaritos.ranking];
 
     setDrilldown({
-      titulo:
-        filtro === 'capex'
-          ? 'Capital Imobilizado em Gabaritos'
-          : filtro === 'horas'
-            ? 'Horas de Engenharia Apontadas em Gabaritos'
-            : 'Inventário de Gabaritos Analisados',
+      titulo: 'Inventário de Gabaritos Analisados',
       subtitulo: `Período: ${textoPeriodoAtivo}`,
-      resumoBadge: `${baseOrdenada.length} dispositivo(s) · ${formatBRL(biGabaritos.capexTotal)}`,
+      resumoBadge: `${pluralize(baseOrdenada.length, 'dispositivo', 'dispositivos')} · ${formatBRL(biGabaritos.capexTotal)}`,
       rotaModulo: '/gabaritos',
       labelBotaoModulo: 'Abrir Módulo de Gabaritos',
-      colunas: { codigo: 'Referência', titulo: 'Dispositivo / Aplicação', categoria: 'Porte & Qtd.', metrica: 'Investimento & Horas' },
+      colunas: { codigo: 'Referência', titulo: 'Dispositivo / Aplicação', categoria: 'Unidades', metrica: 'Investimento & Horas' },
       linhas: baseOrdenada.map(g => ({
         id: `gab-${g.id}`,
         codigo: g.referencia?.trim() || 'Sem ref.',
         titulo: g.nome || 'Dispositivo sem nome cadastrado',
-        subtitulo: g.conjunto?.trim() ? `Aplicação: ${g.conjunto}` : 'Aplicação não informada',
-        categoria: `Porte ${g.tamanho || 'M'} · ${g.qtd || 1} un.`,
-        valorPrincipal: filtro === 'horas' ? `${g.hItem.toFixed(1)}h` : formatBRL(g.valorImob),
-        valorSecundario: filtro === 'horas' ? formatBRL(g.valorImob) : `${g.hItem.toFixed(1)}h totais`,
+        subtitulo: `${g.conjunto?.trim() ? `Aplicação: ${g.conjunto}` : 'Aplicação não informada'}${g.modelo_maquina?.trim() ? ` · Máquina: ${g.modelo_maquina}` : ''}`,
+        categoria: `${g.qtd || 1} un.`,
+        valorPrincipal: formatBRL(g.valorImob),
+        valorSecundario: `${g.hItem.toFixed(1)}h totais`,
         data: g.dataConc ? `Concl.: ${formatDateBR(g.dataConc)}` : (g.data_criacao || '--/--/----'),
         status: g.statusNorm,
         statusColor: statusColorHex(g.statusNorm),
@@ -2614,33 +3023,82 @@ export const Indicadores: React.FC = () => {
     });
   };
 
-  const abrirDrilldownComprasOps = (filtro: 'compras' | 'ops' | 'sla' | 'aprovadas' | 'concluidas') => {
+  const abrirDrilldownComprasOps = (filtro: 'abertas' | 'compras' | 'ops' | 'sla' | 'aprovadas' | 'concluidas') => {
     if (filtro === 'concluidas') {
       abrirDrilldownConclusoesMesComprasOps(null, textoPeriodoAtivo, 'todos');
       return;
     }
     setBuscaDrilldown('');
+    if (filtro === 'abertas') {
+      const linhasCompras: DrilldownRow[] = biComprasOps.comprasAbertasPeriodo.map(c => {
+        const dias = diasDesdeHoje(c.data_solicitacao);
+        const statusNorm = normalizeCompraStatus(c.status);
+        return {
+          id: `comp-ab-${c.id}`,
+          codigo: c.oc_enviada?.trim() || `SOL #${c.id}`,
+          titulo: c.descricao || 'Solicitação sem descrição',
+          subtitulo: `Compra · Setor: ${c.setor_destino?.trim() || 'Não informado'}`,
+          categoria: 'Solicitação de Compra',
+          valorPrincipal: `${pluralize(dias, 'dia', 'dias')} em aberto`,
+          valorSecundario: dias > 5 ? 'Acima do SLA (5d)' : 'Dentro do fluxo',
+          data: formatDateBR(c.data_solicitacao),
+          status: statusNorm,
+          statusColor: statusColorHex(statusNorm),
+        };
+      });
+      const linhasOps: DrilldownRow[] = biComprasOps.opsAbertasPeriodo.map(o => {
+        const dias = diasDesdeHoje(o.data_solicitacao);
+        const statusNorm = o.status || 'Pendente';
+        return {
+          id: `op-ab-${o.id}`,
+          codigo: o.lote?.trim() || `OP #${o.id}`,
+          titulo: o.descricao || 'OP sem descrição',
+          subtitulo: `OP · Ref: ${o.referencia?.trim() || 'Sem ref.'}`,
+          categoria: 'Ordem de Produção (OP)',
+          valorPrincipal: `${pluralize(dias, 'dia', 'dias')} em aberto`,
+          valorSecundario: dias > 5 ? 'Acima do SLA (5d)' : 'Dentro do fluxo',
+          data: formatDateBR(o.data_solicitacao),
+          status: statusNorm,
+          statusColor: statusColorHex(statusNorm),
+        };
+      });
+      const linhas = [...linhasCompras, ...linhasOps];
+      setDrilldown({
+        titulo: 'Demandas Ainda Abertas no Período (Compras & OPs)',
+        subtitulo: `Solicitações de compra e OPs abertas criadas em ${textoPeriodoAtivo}`,
+        resumoBadge: pluralize(linhas.length, 'demanda aberta', 'demandas abertas'),
+        rotaModulo: '/compras',
+        labelBotaoModulo: 'Abrir Compras e OPs',
+        colunas: { codigo: 'OC / Lote', titulo: 'Descrição & Origem', categoria: 'Tipo', metrica: 'Tempo em Aberto' },
+        linhas,
+      });
+      return;
+    }
+
     if (filtro === 'ops') {
       setDrilldown({
         titulo: 'Ordens de Produção (OPs) Solicitadas',
         subtitulo: `Período: ${textoPeriodoAtivo}`,
-        resumoBadge: `${biComprasOps.opsFiltradas.length} OP(s)`,
+        resumoBadge: pluralize(biComprasOps.opsFiltradas.length, 'OP', 'OPs'),
         rotaModulo: '/compras',
         labelBotaoModulo: 'Abrir Compras e OPs',
         colunas: { codigo: 'Lote', titulo: 'Descrição do Produto', categoria: 'Referência', metrica: 'Tempo em Aberto' },
         linhas: biComprasOps.opsFiltradas.map(o => {
           const dias = diasDesdeHoje(o.data_solicitacao);
+          const finalizada = isOpFinalizada(o.status);
+          const cancelada = isOpCancelada(o.status);
+          const status = finalizada ? 'Finalizado' : cancelada ? 'Cancelado' : (o.status || 'Pendente');
           return {
             id: `op-${o.id}`,
             codigo: o.lote?.trim() || `OP #${o.id}`,
             titulo: o.descricao || 'OP sem descrição',
             subtitulo: `Registro #${o.id}`,
             categoria: o.referencia?.trim() || 'Sem ref.',
-            valorPrincipal: o.status === 'Finalizado' ? 'Concluída' : `${dias} dia(s)`,
-            valorSecundario: o.status === 'Pendente' && dias > 5 ? 'Acima do SLA (5d)' : 'Dentro do fluxo',
+            valorPrincipal: finalizada ? 'Finalizada' : cancelada ? 'Cancelada' : `${pluralize(dias, 'dia', 'dias')} em aberto`,
+            valorSecundario: !finalizada && !cancelada && dias > 5 ? 'Acima do SLA (5d)' : 'Dentro do fluxo',
             data: formatDateBR(o.data_solicitacao),
-            status: o.status || 'Pendente',
-            statusColor: statusColorHex(o.status),
+            status,
+            statusColor: statusColorHex(status),
           };
         }),
       });
@@ -2650,9 +3108,9 @@ export const Indicadores: React.FC = () => {
     if (filtro === 'sla') {
       const atrasados = biComprasOps.filaPrioritaria.filter(item => item.atrasado);
       setDrilldown({
-        titulo: 'Alertas Críticos de SLA (> 5 dias Pendente)',
+        titulo: 'Alertas Críticos de SLA (> 5 dias em aberto)',
         subtitulo: 'Solicitações e OPs que exigem tratativa imediata na carteira ativa',
-        resumoBadge: `${atrasados.length} pendência(s) crítica(s)`,
+        resumoBadge: pluralize(atrasados.length, 'pendência crítica', 'pendências críticas'),
         rotaModulo: '/compras',
         labelBotaoModulo: 'Tratar em Compras e OPs',
         colunas: { codigo: 'Código / Lote', titulo: 'Descrição', categoria: 'Origem & Setor', metrica: 'Atraso Acumulado' },
@@ -2662,8 +3120,8 @@ export const Indicadores: React.FC = () => {
           titulo: item.titulo,
           subtitulo: item.subtitulo,
           categoria: item.tipo,
-          valorPrincipal: `${item.diasAberto} dias`,
-          valorSecundario: 'Pendente > 5 dias',
+          valorPrincipal: pluralize(item.diasAberto, 'dia', 'dias'),
+          valorSecundario: 'Em aberto > 5 dias',
           data: item.data,
           status: item.status,
           statusColor: '#dc2626',
@@ -2672,11 +3130,11 @@ export const Indicadores: React.FC = () => {
       return;
     }
 
-    const listaCompras = filtro === 'aprovadas' ? biComprasOps.comprasConcluidasOuAprov : biComprasOps.comprasFiltradas;
+    const listaCompras = filtro === 'aprovadas' ? biComprasOps.comprasConcluidasOuAprov : biComprasOps.comprasAbertasPeriodo;
     setDrilldown({
-      titulo: filtro === 'aprovadas' ? 'Solicitações Aprovadas & Concluídas' : 'Solicitações de Compra Abertas',
+      titulo: filtro === 'aprovadas' ? 'Solicitações Aprovadas & Concluídas' : 'Solicitações de Compra Ainda Abertas',
       subtitulo: `Período: ${textoPeriodoAtivo}`,
-      resumoBadge: `${listaCompras.length} solicitação(ões)`,
+      resumoBadge: pluralize(listaCompras.length, 'solicitação', 'solicitações'),
       rotaModulo: '/compras',
       labelBotaoModulo: 'Abrir Compras e OPs',
       colunas: { codigo: 'OC Gerada', titulo: 'Descrição da Solicitação', categoria: 'Setor Destino', metrica: 'Ciclo de Aprovação' },
@@ -2688,11 +3146,11 @@ export const Indicadores: React.FC = () => {
           titulo: c.descricao || 'Solicitação sem descrição',
           subtitulo: `Solicitação #${c.id}`,
           categoria: c.setor_destino?.trim() || 'Não informado',
-          valorPrincipal: leadAprov !== null ? `${leadAprov} dia(s) p/ aprov.` : 'Aguardando aprov.',
+          valorPrincipal: leadAprov !== null ? `${pluralize(leadAprov, 'dia', 'dias')} p/ aprov.` : 'Aguardando aprov.',
           valorSecundario: c.data_oc_recebida ? `Recebida: ${formatDateBR(c.data_oc_recebida)}` : 'OC não recebida',
           data: formatDateBR(c.data_solicitacao),
-          status: c.status || 'Pendente',
-          statusColor: statusColorHex(c.status),
+          status: normalizeCompraStatus(c.status),
+          statusColor: statusColorHex(normalizeCompraStatus(c.status)),
         };
       }),
     });
@@ -2706,7 +3164,7 @@ export const Indicadores: React.FC = () => {
     setBuscaDrilldown('');
     const lista =
       filtro === 'pipeline'
-        ? melhorias
+        ? biMelhorias.melhoriasNormalizadas
           .filter(m => m.status === 'Em Estudo' || m.status === 'Em Andamento')
           .map(m => {
             const ganho = biMelhorias.ganhoAnual(m);
@@ -2721,7 +3179,7 @@ export const Indicadores: React.FC = () => {
           ? 'Melhorias em Estudo & Andamento (Pipeline Ativo)'
           : 'Análise Completa de Melhorias de Processo & ROI',
       subtitulo: `Período: ${textoPeriodoAtivo}`,
-      resumoBadge: `${lista.length} melhoria(s)`,
+      resumoBadge: pluralize(lista.length, 'melhoria', 'melhorias'),
       rotaModulo: '/melhorias-processo',
       labelBotaoModulo: 'Abrir Melhorias de Processo',
       colunas: { codigo: 'Setor / Vínculo', titulo: 'Título da Melhoria', categoria: 'Tipo de Impacto', metrica: 'Saldo Anual (ROI)' },
@@ -2740,24 +3198,31 @@ export const Indicadores: React.FC = () => {
     });
   };
 
-  const abrirDrilldownInfra = (filtro: 'todos' | 'capex' | 'concluidos' | 'horas') => {
+  const abrirDrilldownInfra = (filtro: 'novos' | 'todos' | 'capex' | 'concluidos' | 'horas') => {
     if (filtro === 'concluidos') {
       abrirDrilldownConclusoesMesInfra(null, textoPeriodoAtivo, 'todos');
       return;
     }
     setBuscaDrilldown('');
     const base =
-      filtro === 'horas'
-        ? [...biInfra.ranking].sort((a, b) => b.calc.hTotal - a.calc.hTotal)
-        : biInfra.ranking;
+      filtro === 'novos'
+        ? [...biInfra.filtrados].sort((a, b) => b.calc.total - a.calc.total)
+        : filtro === 'horas'
+          ? [...biInfra.rankingIndicadores].sort((a, b) => b.calc.hTotal - a.calc.hTotal)
+          : biInfra.rankingIndicadores;
 
     setDrilldown({
       titulo:
-        filtro === 'horas'
-          ? 'Esforço de Engenharia em Projetos de Infraestrutura'
-          : 'Portfólio de Projetos de Infraestrutura (CAPEX)',
-      subtitulo: `Período: ${textoPeriodoAtivo}`,
-      resumoBadge: `${base.length} projeto(s) · ${formatBRL(base.reduce((a, p) => a + p.calc.total, 0))}`,
+        filtro === 'novos'
+          ? `Projetos de Infraestrutura Criados — ${textoPeriodoAtivo}`
+          : filtro === 'horas'
+            ? 'Esforço de Engenharia em Projetos de Infraestrutura (Realizado + WIP)'
+            : 'Portfólio de Projetos de Infraestrutura — CAPEX (Realizado + WIP)',
+      subtitulo:
+        filtro === 'novos'
+          ? 'Projetos cuja data de criação está dentro do período selecionado'
+          : `Projetos concluídos no período e obras em andamento ativo (${textoPeriodoAtivo})`,
+      resumoBadge: `${pluralize(base.length, 'projeto', 'projetos')} · ${filtro === 'horas' ? `${biInfra.horasTotais.toFixed(1)}h` : formatBRL(base.reduce((a, p) => a + p.calc.total, 0))}`,
       rotaModulo: '/projetos-melhoria',
       labelBotaoModulo: 'Abrir Projetos de Infraestrutura',
       colunas: { codigo: 'Referência', titulo: 'Título / Escopo', categoria: 'Material vs Horas', metrica: 'Valor Imobilizado' },
@@ -2778,16 +3243,33 @@ export const Indicadores: React.FC = () => {
 
   const linhasDrilldownFiltradas = useMemo(() => {
     if (!drilldown) return [];
-    const t = buscaDrilldown.trim().toLowerCase();
-    if (!t) return drilldown.linhas;
-    return drilldown.linhas.filter(l =>
-      l.codigo.toLowerCase().includes(t) ||
-      l.titulo.toLowerCase().includes(t) ||
-      l.subtitulo.toLowerCase().includes(t) ||
-      l.categoria.toLowerCase().includes(t) ||
-      l.status.toLowerCase().includes(t)
-    );
-  }, [drilldown, buscaDrilldown]);
+    const busca = buscaDrilldown.trim().toLowerCase();
+    return drilldown.linhas.filter(l => {
+      if (filtroRapidoDrilldown === 'overdue' && l.dueDateState !== 'overdue') return false;
+      if (filtroRapidoDrilldown === 'highPriority' && !['alta', 'urgente'].includes((l.priority || '').toLowerCase())) return false;
+      if (!busca) return true;
+      return [
+        l.codigo,
+        l.titulo,
+        l.subtitulo,
+        l.categoria,
+        l.valorPrincipal,
+        l.valorSecundario || '',
+        l.dueDateLabel || '',
+        l.status,
+      ].some(value => value.toLowerCase().includes(busca));
+    });
+  }, [drilldown, buscaDrilldown, filtroRapidoDrilldown]);
+
+  const drilldownTheme = drilldown?.tipo === 'completed'
+    ? { icon: 'bi-check-circle', name: 'completed' }
+    : drilldown?.tipo === 'wip'
+      ? { icon: 'bi-layers', name: 'wip' }
+      : drilldown?.tipo === 'checklists'
+        ? { icon: 'bi-list-check', name: 'checklists' }
+        : drilldown?.tipo === 'overdue'
+          ? { icon: 'bi-exclamation-triangle', name: 'overdue' }
+          : { icon: 'bi-table', name: 'default' };
 
   if (carregando) {
     return (
@@ -2800,7 +3282,16 @@ export const Indicadores: React.FC = () => {
   }
 
   return (
-    <div className="container-fluid p-4 d-flex flex-column overflow-auto custom-scrollbar hc-module-shell" style={{ height: '100vh' }}>
+    <div
+      className="container-fluid p-4 d-flex flex-column overflow-auto custom-scrollbar hc-module-shell"
+      style={{ height: '100vh' }}
+      onContextMenu={(event) => showContextMenu(event, [
+        { sectionTitle: 'Indicadores (BI)' },
+        { label: 'Atualizar Indicadores', icon: <i className="bi bi-arrow-clockwise" />, onClick: () => void carregarTodasBases(true) },
+        { label: 'Limpar Filtros de Período', icon: <i className="bi bi-calendar-x" />, onClick: () => setModoPeriodo('all') },
+        { label: 'Imprimir / Exportar Tela', icon: <i className="bi bi-printer" />, onClick: () => window.print() },
+      ])}
+    >
       {/* Estilos específicos e overrides da Central de Indicadores */}
       <style>{`
         .hc-bi-matrix-wrap {
@@ -2935,7 +3426,9 @@ export const Indicadores: React.FC = () => {
       <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-2.5 flex-shrink-0" style={{ position: 'static', marginBottom: '10px' }}>
         <div>
           <h4 className="fw-bold mb-0.5 d-flex align-items-center gap-2" style={{ color: '#0f172a', fontSize: '1.25rem' }}>
-            <i className="bi bi-graph-up-arrow text-primary"></i>
+            <span className="hc-bi-page-title-icon">
+              <i className="bi bi-graph-up-arrow"></i>
+            </span>
             <span>Central de Indicadores & BI</span>
           </h4>
           <p className="hc-page-subtitle mb-0" style={{ fontSize: '0.82rem' }}>
@@ -2947,15 +3440,7 @@ export const Indicadores: React.FC = () => {
           {/* Botão Matriz Geral de Conclusões Mensais */}
           <button
             type="button"
-            className="btn fw-bold shadow-sm d-inline-flex align-items-center gap-1.5 px-3"
-            style={{
-              borderRadius: '10px',
-              backgroundColor: '#f0fdf4',
-              border: '1.5px solid #86efac',
-              color: '#166534',
-              height: '36px',
-              fontSize: '0.8rem',
-            }}
+            className="btn d-inline-flex align-items-center gap-1.5 px-3 hc-bi-top-button is-secondary is-completed"
             onClick={() => setIsMatrizGeralOpen(true)}
             title="Comparar concluídos por mês em todas as categorias do sistema"
           >
@@ -2966,8 +3451,7 @@ export const Indicadores: React.FC = () => {
           {/* Botão Sincronizar */}
           <button
             type="button"
-            className="btn bg-white fw-bold shadow-sm d-inline-flex align-items-center gap-1.5 px-3"
-            style={{ borderRadius: '10px', border: '1px solid #cbd5e1', color: '#1e293b', height: '36px', fontSize: '0.8rem' }}
+            className="btn d-inline-flex align-items-center gap-1.5 px-3 hc-bi-top-button is-secondary"
             onClick={() => void carregarTodasBases(true)}
             disabled={atualizando}
             title="Recarregar dados em tempo real"
@@ -2979,8 +3463,7 @@ export const Indicadores: React.FC = () => {
           {/* Atalho para o Módulo */}
           <button
             type="button"
-            className="btn btn-primary fw-bold shadow-sm d-inline-flex align-items-center gap-2 px-3"
-            style={{ borderRadius: '10px', height: '36px', fontSize: '0.8rem' }}
+            className="btn d-inline-flex align-items-center gap-2 px-3 hc-bi-top-button is-primary"
             onClick={() => navigate(infoModuloAtivo.rota)}
           >
             <span>{infoModuloAtivo.label}</span>
@@ -3014,16 +3497,11 @@ export const Indicadores: React.FC = () => {
 
         {/* Seletor de Período integrado na barra compacta de 1 linha */}
         <div className="position-relative ms-auto" style={{ zIndex: isPeriodPopoverOpen ? 1060 : 2 }}>
-          <div className="d-inline-flex align-items-center bg-light rounded-pill p-1" style={{ border: '1px solid #cbd5e1', gap: '3px' }}>
+          <div className="hc-bi-period-control">
             <button
               type="button"
-              className="btn btn-sm fw-bold rounded-pill px-2.5 py-1 border-0"
-              style={{
-                backgroundColor: modoPeriodo === 'all' ? '#2563eb' : 'transparent',
-                color: modoPeriodo === 'all' ? '#ffffff' : '#334155',
-                fontSize: '0.74rem',
-                lineHeight: 1.2,
-              }}
+              className={`hc-bi-period-option${modoPeriodo === 'all' ? ' is-active' : ''}`}
+              aria-pressed={modoPeriodo === 'all'}
               onClick={() => {
                 setModoPeriodo('all');
                 setIsPeriodPopoverOpen(false);
@@ -3033,13 +3511,8 @@ export const Indicadores: React.FC = () => {
             </button>
             <button
               type="button"
-              className="btn btn-sm fw-bold rounded-pill px-2.5 py-1 border-0"
-              style={{
-                backgroundColor: modoPeriodo === 'month' && anoSelecionado === hoje.getFullYear() && mesSelecionado === (hoje.getMonth() + 1) ? '#2563eb' : 'transparent',
-                color: modoPeriodo === 'month' && anoSelecionado === hoje.getFullYear() && mesSelecionado === (hoje.getMonth() + 1) ? '#ffffff' : '#334155',
-                fontSize: '0.74rem',
-                lineHeight: 1.2,
-              }}
+              className={`hc-bi-period-option${modoPeriodo === 'month' && anoSelecionado === hoje.getFullYear() && mesSelecionado === (hoje.getMonth() + 1) ? ' is-active' : ''}`}
+              aria-pressed={modoPeriodo === 'month' && anoSelecionado === hoje.getFullYear() && mesSelecionado === (hoje.getMonth() + 1)}
               onClick={() => {
                 setAnoSelecionado(hoje.getFullYear());
                 setMesSelecionado(hoje.getMonth() + 1);
@@ -3051,13 +3524,8 @@ export const Indicadores: React.FC = () => {
             </button>
             <button
               type="button"
-              className="btn btn-sm fw-bold rounded-pill px-2.5 py-1 d-inline-flex align-items-center gap-1 border-0"
-              style={{
-                backgroundColor: (modoPeriodo === 'year' || (modoPeriodo === 'month' && !(anoSelecionado === hoje.getFullYear() && mesSelecionado === (hoje.getMonth() + 1)))) ? '#eff6ff' : '#ffffff',
-                color: '#1d4ed8',
-                fontSize: '0.74rem',
-                lineHeight: 1.2,
-              }}
+              className={`hc-bi-period-option is-date${(modoPeriodo === 'year' || (modoPeriodo === 'month' && !(anoSelecionado === hoje.getFullYear() && mesSelecionado === (hoje.getMonth() + 1)))) ? ' is-active' : ''}`}
+              aria-pressed={modoPeriodo === 'year' || (modoPeriodo === 'month' && !(anoSelecionado === hoje.getFullYear() && mesSelecionado === (hoje.getMonth() + 1)))}
               onClick={() => setIsPeriodPopoverOpen(open => !open)}
             >
               <i className="bi bi-calendar3"></i>
@@ -3159,36 +3627,40 @@ export const Indicadores: React.FC = () => {
           <>
             <div className="hc-bi-kpi-grid">
               <KpiCardBI
+                refined
                 titulo={modoPeriodo === 'month' ? `Concluídas em ${MESES_ABV[mesSelecionado - 1]}/${String(anoSelecionado).slice(2)}` : 'Tarefas & Subtarefas Concluídas'}
                 valor={String(biKanban.totalConcluidosPeriodo)}
-                subtitulo={`${biKanban.concluidos.length} Card(s) · ${biKanban.subtarefasConcluidas.length} Subtarefa(s) · ${biKanban.totalExecucoesRotina} Rotina(s)`}
+                subtitulo={`${pluralize(biKanban.concluidos.length, 'card', 'cards')} · ${pluralize(biKanban.subtarefasConcluidas.length, 'subtarefa', 'subtarefas')} · ${pluralize(biKanban.totalExecucoesRotina, 'rotina', 'rotinas')}`}
                 detalheRodape={`OTD: ${biKanban.pctOTD !== null ? `${biKanban.pctOTD}% no prazo` : '—'} · Ciclo: ${biKanban.leadTimeMedio !== null ? `${biKanban.leadTimeMedio.toFixed(1)}d` : '—'}`}
                 icone="bi-check2-circle"
                 corHex="#16a34a"
                 onClick={() => abrirDrilldownKanban('concluidas')}
               />
               <KpiCardBI
+                refined
                 titulo="Demandas Abertas & Carteira (WIP)"
-                valor={String(biKanban.tasksPrincipaisPeriodo.length)}
-                subtitulo={`${biKanban.emAberto.length} ativa(s) no fluxo · ${biKanban.tarefasOrfas.length} órfã(s)`}
+                valor={String(biKanban.emAberto.length)}
+                subtitulo={`${pluralize(biKanban.emAberto.length, 'ativa', 'ativas')} no fluxo · ${pluralize(biKanban.tarefasOrfas.length, 'órfã', 'órfãs')}`}
                 detalheRodape={`${biKanban.emExecucao} em Gemba · ${biKanban.emValidacao} em Validação`}
                 icone="bi-kanban-fill"
                 corHex="#2563eb"
                 onClick={() => abrirDrilldownKanban('abertas')}
               />
               <KpiCardBI
+                refined
                 titulo="Execução & Documentação"
                 valor={`${biKanban.pctChecklists}%`}
                 subtitulo={`${biKanban.checklistsConcluidos} de ${biKanban.totalChecklists} itens concluídos`}
-                detalheRodape={`${biKanban.totalComentariosEquipe} comentários · ${biKanban.totalAnexos} anexos`}
+                detalheRodape={`${pluralize(biKanban.totalComentariosEquipe, 'comentário', 'comentários')} · ${pluralize(biKanban.totalAnexos, 'anexo', 'anexos')}`}
                 icone="bi-check2-square"
-                corHex="#7c3aed"
+                corHex="#4338ca"
                 onClick={() => abrirDrilldownKanban('checklists')}
               />
               <KpiCardBI
+                refined
                 titulo="Risco, Prazo & Atrasos"
                 valor={String(biKanban.atrasadas.length)}
-                subtitulo={`${biKanban.urgentesAtivas.length} Urgente(s) · ${biKanban.vencendoHoje.length} vence(m) hoje`}
+                subtitulo={`${pluralize(biKanban.urgentesAtivas.length, 'urgente', 'urgentes')} · ${pluralize(biKanban.vencendoHoje.length, 'vence hoje', 'vencem hoje')}`}
                 detalheRodape={biKanban.atrasadas.length > 0 ? 'Exige tratativa prioritária' : '100% dentro do prazo'}
                 icone={biKanban.atrasadas.length > 0 ? 'bi-exclamation-triangle-fill' : 'bi-shield-check'}
                 corHex={biKanban.atrasadas.length > 0 ? '#dc2626' : '#16a34a'}
@@ -3198,11 +3670,7 @@ export const Indicadores: React.FC = () => {
 
             {/* BLOCO DEDICADO: DESEMPENHO DE ROTINAS (TAREFAS RECORRENTES) */}
             <div
-              className="hc-bi-panel"
-              style={{
-                borderLeft: '4px solid #6366f1',
-                background: 'linear-gradient(180deg, #ffffff 0%, #fafaff 100%)',
-              }}
+              className="hc-bi-panel hc-bi-routine-panel"
             >
               <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 pb-2" style={{ borderBottom: '1px solid #e2e8f0' }}>
                 <div className="d-flex align-items-center gap-2">
@@ -3232,7 +3700,7 @@ export const Indicadores: React.FC = () => {
                           fontWeight: 700,
                         }}
                       >
-                        {modoPeriodo === 'month' ? `${MESES_ABV[mesSelecionado - 1]} / ${anoSelecionado}` : 'Todo o Histórico'}
+                        {textoPeriodoAtivo}
                       </span>
                     </div>
                     <div className="hc-bi-panel-subtitle">
@@ -3241,44 +3709,17 @@ export const Indicadores: React.FC = () => {
                   </div>
                 </div>
                 <div className="d-flex align-items-center gap-2 flex-wrap">
-                  <span
-                    className="badge rounded-pill px-2.5 py-1"
-                    style={{
-                      backgroundColor: '#f8fafc',
-                      color: '#334155',
-                      border: '1px solid #cbd5e1',
-                      fontSize: '0.72rem',
-                      fontWeight: 700,
-                    }}
-                  >
-                    <i className="bi bi-collection me-1 text-indigo-600" style={{ color: '#4f46e5' }}></i>
-                    {biKanban.rotinasAtivasCount} rotina(s) ativa(s)
+                  <span className="hc-bi-routine-badge is-active">
+                    <i className="bi bi-collection me-1" aria-hidden="true"></i>
+                    {pluralize(biKanban.rotinasAtivasCount, 'rotina ativa', 'rotinas ativas')}
                   </span>
                   {biKanban.rotinasAtrasadasAgoraCount > 0 ? (
-                    <span
-                      className="badge rounded-pill px-2.5 py-1"
-                      style={{
-                        backgroundColor: '#fef2f2',
-                        color: '#dc2626',
-                        border: '1px solid #fecaca',
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                      }}
-                    >
+                    <span className="hc-bi-routine-badge is-overdue">
                       <i className="bi bi-exclamation-triangle-fill me-1"></i>
-                      {biKanban.rotinasAtrasadasAgoraCount} ciclo(s) vencido(s) hoje
+                      {pluralize(biKanban.rotinasAtrasadasAgoraCount, 'ciclo vencido hoje', 'ciclos vencidos hoje')}
                     </span>
                   ) : (
-                    <span
-                      className="badge rounded-pill px-2.5 py-1"
-                      style={{
-                        backgroundColor: '#f0fdf4',
-                        color: '#15803d',
-                        border: '1px solid #bbf7d0',
-                        fontSize: '0.72rem',
-                        fontWeight: 700,
-                      }}
-                    >
+                    <span className="hc-bi-routine-badge is-on-track">
                       <i className="bi bi-check-circle-fill me-1"></i>
                       Ciclos em dia
                     </span>
@@ -3348,7 +3789,7 @@ export const Indicadores: React.FC = () => {
                             lineHeight: 1.1,
                             color:
                               biKanban.taxaPontualidadeRotinas === null
-                                ? '#64748b'
+                                ? '#94a3b8'
                                 : biKanban.taxaPontualidadeRotinas >= 85
                                   ? '#16a34a'
                                   : biKanban.taxaPontualidadeRotinas >= 60
@@ -3356,24 +3797,26 @@ export const Indicadores: React.FC = () => {
                                     : '#dc2626',
                           }}
                         >
-                          {biKanban.taxaPontualidadeRotinas !== null ? `${biKanban.taxaPontualidadeRotinas}%` : '—'}
+                          {biKanban.taxaPontualidadeRotinas !== null ? `${biKanban.taxaPontualidadeRotinas}%` : '—%'}
                         </span>
                         <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 600 }}>
-                          ({biKanban.rotinasNoPrazo} / {biKanban.totalExecucoesRotina} no prazo)
+                          ({biKanban.rotinasNoPrazo} / {biKanban.totalExecucoesRotinaAvaliaveis} no prazo)
                         </span>
                       </div>
                     </div>
 
-                    <div className="progress mt-2" style={{ height: '8px', backgroundColor: '#e2e8f0', borderRadius: '999px' }}>
+                    <div className="progress mt-2" style={{ height: '6px', backgroundColor: '#e2e8f0', borderRadius: '999px' }}>
                       <div
                         className="progress-bar"
                         role="progressbar"
                         style={{
                           width: `${biKanban.taxaPontualidadeRotinas !== null ? biKanban.taxaPontualidadeRotinas : 0}%`,
                           backgroundColor:
-                            (biKanban.taxaPontualidadeRotinas ?? 0) >= 85
+                            biKanban.taxaPontualidadeRotinas === null
+                              ? '#cbd5e1'
+                              : biKanban.taxaPontualidadeRotinas >= 85
                               ? '#16a34a'
-                              : (biKanban.taxaPontualidadeRotinas ?? 0) >= 60
+                              : biKanban.taxaPontualidadeRotinas >= 60
                                 ? '#d97706'
                                 : '#dc2626',
                           borderRadius: '999px',
@@ -3403,7 +3846,7 @@ export const Indicadores: React.FC = () => {
                         ></i>
                       </span>
                       <span className="fw-bold tabular-nums" style={{ fontSize: '0.73rem', color: '#4f46e5' }}>
-                        Total: {biKanban.totalExecucoesRotina} check-in(s)
+                        Total: {pluralize(biKanban.totalExecucoesRotina, 'check-in', 'check-ins')}
                       </span>
                     </div>
 
@@ -3411,13 +3854,16 @@ export const Indicadores: React.FC = () => {
                       <div className="col-6">
                         <div
                           className="rounded-3 p-2"
-                          style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0' }}
+                          style={{
+                            backgroundColor: biKanban.rotinasNoPrazo > 0 ? '#f0fdf4' : '#f8fafc',
+                            border: `1px solid ${biKanban.rotinasNoPrazo > 0 ? '#bbf7d0' : '#e2e8f0'}`,
+                          }}
                         >
                           <div className="d-flex align-items-center justify-content-between">
-                            <span style={{ fontSize: '0.71rem', fontWeight: 700, color: '#166534' }}>
+                            <span style={{ fontSize: '0.71rem', fontWeight: 700, color: biKanban.rotinasNoPrazo > 0 ? '#166534' : '#64748b' }}>
                               <i className="bi bi-check-circle-fill me-1"></i>No Prazo
                             </span>
-                            <span className="tabular-nums fw-bold" style={{ fontSize: '1.15rem', color: '#15803d' }}>
+                            <span className="tabular-nums fw-bold" style={{ fontSize: '1.15rem', color: biKanban.rotinasNoPrazo > 0 ? '#15803d' : '#64748b' }}>
                               {biKanban.rotinasNoPrazo}
                             </span>
                           </div>
@@ -3426,13 +3872,16 @@ export const Indicadores: React.FC = () => {
                       <div className="col-6">
                         <div
                           className="rounded-3 p-2"
-                          style={{ backgroundColor: '#fef2f2', border: '1px solid #fecaca' }}
+                          style={{
+                            backgroundColor: biKanban.rotinasComAtraso > 0 ? '#fef2f2' : '#f8fafc',
+                            border: `1px solid ${biKanban.rotinasComAtraso > 0 ? '#fecaca' : '#e2e8f0'}`,
+                          }}
                         >
                           <div className="d-flex align-items-center justify-content-between">
-                            <span style={{ fontSize: '0.71rem', fontWeight: 700, color: '#991b1b' }}>
+                            <span style={{ fontSize: '0.71rem', fontWeight: 700, color: biKanban.rotinasComAtraso > 0 ? '#991b1b' : '#64748b' }}>
                               <i className="bi bi-clock-history me-1"></i>Com Atraso
                             </span>
-                            <span className="tabular-nums fw-bold" style={{ fontSize: '1.15rem', color: '#dc2626' }}>
+                            <span className="tabular-nums fw-bold" style={{ fontSize: '1.15rem', color: biKanban.rotinasComAtraso > 0 ? '#dc2626' : '#64748b' }}>
                               {biKanban.rotinasComAtraso}
                             </span>
                           </div>
@@ -3468,11 +3917,10 @@ export const Indicadores: React.FC = () => {
 
                     {biKanban.topGargalosRotinas.length === 0 ? (
                       <div
-                        className="rounded-3 p-2.5 d-flex align-items-center gap-2"
-                        style={{ backgroundColor: '#f8fafc', border: '1px dashed #cbd5e1', color: '#475569', fontSize: '0.76rem' }}
+                        className="hc-bi-gargalo-empty"
                       >
-                        <i className="bi bi-shield-check text-success" style={{ fontSize: '1.05rem' }}></i>
-                        <span>Nenhum atraso de rotina registrado no período selecionado.</span>
+                        <i className="bi bi-check-circle-fill" aria-hidden="true"></i>
+                        <span>Nenhum gargalo de atraso no período</span>
                       </div>
                     ) : (
                       <div className="d-flex flex-column gap-1.5">
@@ -3522,13 +3970,14 @@ export const Indicadores: React.FC = () => {
                             <span
                               className="badge rounded-pill flex-shrink-0 tabular-nums"
                               style={{
-                                backgroundColor: '#dc2626',
-                                color: '#ffffff',
+                                backgroundColor: '#fef2f2',
+                                color: '#dc2626',
+                                border: '1px solid #fecaca',
                                 fontSize: '0.68rem',
                                 fontWeight: 700,
                               }}
                             >
-                              {g.atrasos} atraso(s) / {g.totalExecucoes}
+                              {pluralize(g.atrasos, 'atraso', 'atrasos')} / {g.totalExecucoes}
                             </span>
                           </div>
                         ))}
@@ -3542,7 +3991,7 @@ export const Indicadores: React.FC = () => {
             {/* MATRIZ MENSAL DE CONCLUSÕES — KANBAN DE TAREFAS */}
             <MatrizConclusaoMensal
               titulo="Fechamento Mensal de Conclusões — Kanban de Tarefas"
-              subtitulo={`Quantidade de demandas e subtarefas concluídas em cada mês por tipo de fluxo (${janelaEvolucao} meses)`}
+              subtitulo={`Tarefas, subtarefas e check-ins concluídos em cada mês por tipo de fluxo (${janelaEvolucao} meses)`}
               meses={mesesEvolucao}
               mesAtivoKey={mesAtivoKey}
               onToggleMonth={handleToggleMonth}
@@ -3561,12 +4010,12 @@ export const Indicadores: React.FC = () => {
                         <div className="hc-bi-panel-title">
                           {modoGrafico === 'conclusoes'
                             ? 'Entregas Concluídas por Mês'
-                            : 'Throughput Mensal: Demandas Abertas vs Demandas Concluídas'}
+                            : 'Throughput Mensal: Tarefas Iniciadas vs Demandas Concluídas'}
                         </div>
                         <div className="hc-bi-panel-subtitle">
                           {modoGrafico === 'conclusoes'
                             ? `Volume de cards finalizados por categoria nos últimos ${janelaEvolucao} meses`
-                            : `Volume de cards que entraram no fluxo vs entregas finalizadas nos últimos ${janelaEvolucao} meses`}
+                            : `Tarefas com data de início registrada vs entregas finalizadas nos últimos ${janelaEvolucao} meses`}
                         </div>
                       </div>
                       {renderControlesGrafico()}
@@ -3595,7 +4044,7 @@ export const Indicadores: React.FC = () => {
                     ) : (
                       <div className="d-flex align-items-center gap-3" style={{ fontSize: '0.74rem', fontWeight: 700, color: '#334155' }}>
                         <span className="d-inline-flex align-items-center gap-1">
-                          <span style={{ width: '10px', height: '10px', borderRadius: '3px', backgroundColor: '#2563eb', display: 'inline-block' }} /> Demandas Abertas
+                          <span style={{ width: '10px', height: '10px', borderRadius: '3px', backgroundColor: '#2563eb', display: 'inline-block' }} /> Tarefas Iniciadas
                         </span>
                         <span className="d-inline-flex align-items-center gap-1">
                           <span style={{ width: '10px', height: '10px', borderRadius: '3px', backgroundColor: '#16a34a', display: 'inline-block' }} /> Demandas Concluídas
@@ -3624,7 +4073,7 @@ export const Indicadores: React.FC = () => {
                           <XAxis dataKey="mes" tick={{ fill: '#334155', fontSize: 12, fontWeight: 700 }} axisLine={{ stroke: '#cbd5e1' }} tickLine={false} />
                           <YAxis allowDecimals={false} tick={{ fill: '#475569', fontSize: 11, fontWeight: 600 }} axisLine={false} tickLine={false} />
                           <Tooltip content={<CustomChartTooltip unitSuffix=" cards" />} cursor={{ fill: 'rgba(37, 99, 235, 0.06)' }} />
-                          <Bar dataKey="DemandasAbertas" name="Demandas Abertas" fill="#2563eb" radius={[6, 6, 0, 0]} maxBarSize={38} />
+                          <Bar dataKey="DemandasIniciadas" name="Tarefas Iniciadas (data de início)" fill="#2563eb" radius={[6, 6, 0, 0]} maxBarSize={38} />
                           <Bar dataKey="DemandasConcluidas" name="Demandas Concluídas" fill="#16a34a" radius={[6, 6, 0, 0]} maxBarSize={38} />
                         </BarChart>
                       )}
@@ -3641,7 +4090,7 @@ export const Indicadores: React.FC = () => {
                     <div className="hc-bi-panel-subtitle">Cards principais nas colunas do quadro no período</div>
                   </div>
 
-                  {biKanban.tasksPrincipaisPeriodo.length === 0 ? (
+                  {biKanban.tarefasEscopoStatus.length === 0 ? (
                     <div className="flex-grow-1 d-flex flex-column align-items-center justify-content-center py-4 text-center">
                       <i className="bi bi-kanban fs-2" style={{ color: '#94a3b8' }}></i>
                       <span className="small fw-semibold mt-2" style={{ color: '#475569' }}>Sem tarefas no período filtrado</span>
@@ -3676,7 +4125,7 @@ export const Indicadores: React.FC = () => {
                                 {st.name}
                               </span>
                               <span className="fw-bold flex-shrink-0" style={{ fontSize: '0.8rem', color: '#0f172a' }}>
-                                {st.value} ({pct(st.value, biKanban.tasksPrincipaisPeriodo.length)}%)
+                                {st.value} ({pct(st.value, biKanban.tarefasEscopoStatus.length)}%)
                               </span>
                             </div>
                           </div>
@@ -3803,7 +4252,7 @@ export const Indicadores: React.FC = () => {
                               </span>
                             </div>
                             <div className="tabular-nums fw-bold flex-shrink-0" style={{ fontSize: '0.78rem' }}>
-                              <span style={{ color: '#2563eb' }}>{resp.ativas} ativa(s)</span>
+                              <span style={{ color: '#2563eb' }}>{pluralize(resp.ativas, 'ativa', 'ativas')}</span>
                               <span className="ms-2" style={{ color: '#16a34a' }}>· {resp.concluidas} concl.</span>
                             </div>
                           </div>
@@ -3962,17 +4411,17 @@ export const Indicadores: React.FC = () => {
               <KpiCardBI
                 titulo="Novos Abertos & Carteira"
                 valor={String(biGabaritos.totalProjetos)}
-                subtitulo={`${biGabaritos.totalUnidades} un. abertas · ${biGabaritos.todasAlteracoesPeriodo.length} intervenções`}
-                detalheRodape={`${biGabaritos.emAndamentoGlobal.length} gabarito(s) em elaboração ativa`}
+                subtitulo={`${biGabaritos.totalUnidadesAbertasPeriodo} un. abertas · ${biGabaritos.todasAlteracoesPeriodo.length} intervenções solicitadas no período`}
+                detalheRodape={`${pluralize(biGabaritos.emAndamentoGlobal.length, 'gabarito em elaboração ativa', 'gabaritos em elaboração ativa')}`}
                 icone="bi-tools"
                 corHex="#2563eb"
-                onClick={() => abrirDrilldownGabaritos('todos')}
+                onClick={() => abrirDrilldownGabaritos('novos')}
               />
               <KpiCardBI
                 titulo="Capital Imobilizado (CAPEX)"
                 valor={formatBRLCompact(biGabaritos.capexTotal)}
-                subtitulo={`Base: ${formatBRLCompact(biGabaritos.capexBase)} + Melh.: ${formatBRLCompact(biGabaritos.capexMelhorias)}`}
-                detalheRodape={`Despesa Mnt.: ${formatBRLCompact(biGabaritos.custoManutencoesPeriodo)}`}
+                subtitulo={`Concluído no período: ${formatBRLCompact(biGabaritos.capexConcluidoPeriodo)} · WIP: ${formatBRLCompact(biGabaritos.capexWIP)}`}
+                detalheRodape={`Base: ${formatBRLCompact(biGabaritos.capexBase)} · Melhorias: ${formatBRLCompact(biGabaritos.capexMelhorias)} · Mnt.: ${formatBRLCompact(biGabaritos.custoManutencoesPeriodo)} + WIP ${formatBRLCompact(biGabaritos.custoManutencoesWIP)}`}
                 icone="bi-cash-stack"
                 corHex="#0d9488"
                 onClick={() => abrirDrilldownGabaritos('capex')}
@@ -3980,7 +4429,7 @@ export const Indicadores: React.FC = () => {
               <KpiCardBI
                 titulo="Horas de Engenharia"
                 valor={`${biGabaritos.horasTotaisEngenharia.toFixed(1)}h`}
-                subtitulo={`Equivalente M.O.: ${formatBRLCompact(biGabaritos.horasTotaisEngenharia * CUSTO_HORA_ENGENHARIA)}`}
+                subtitulo={`Concluído no período: ${biGabaritos.horasConcluidasPeriodo.toFixed(1)}h · WIP: ${biGabaritos.horasWIP.toFixed(1)}h`}
                 detalheRodape={`Proj: ${biGabaritos.horasProjeto.toFixed(0)}h · Cad: ${biGabaritos.horasCadastro.toFixed(0)}h · Mont: ${biGabaritos.horasMontagem.toFixed(0)}h`}
                 icone="bi-stopwatch-fill"
                 corHex="#0284c7"
@@ -3991,7 +4440,7 @@ export const Indicadores: React.FC = () => {
             {/* MATRIZ MENSAL DE CONCLUSÕES POR SUBCATEGORIA (GABARITOS) */}
             <MatrizConclusaoMensal
               titulo="Fechamento Mensal de Conclusões — Gabaritos & Intervenções"
-              subtitulo={`Quantidade efetivamente concluída em cada mês por porte dimensional e tipo de alteração (${janelaEvolucao} meses)`}
+              subtitulo={`Quantidade efetivamente concluída por gabarito base e tipo de alteração (${janelaEvolucao} meses)`}
               meses={mesesEvolucao}
               mesAtivoKey={mesAtivoKey}
               onToggleMonth={handleToggleMonth}
@@ -4010,12 +4459,12 @@ export const Indicadores: React.FC = () => {
                         <div className="hc-bi-panel-title">
                           {modoGrafico === 'conclusoes'
                             ? 'Entregas Concluídas por Mês'
-                            : 'Evolução de Investimento Imobilizado vs Manutenção'}
+                            : 'CAPEX e Despesas de Manutenção Concluídos por Mês'}
                         </div>
                         <div className="hc-bi-panel-subtitle">
                           {modoGrafico === 'conclusoes'
                             ? `Volume concluído nos últimos ${janelaEvolucao} meses pela data efetiva de finalização`
-                            : `Histórico financeiro dos últimos ${janelaEvolucao} meses (CAPEX vs OPEX)`}
+                            : `Valores efetivamente realizados pela data de conclusão nos últimos ${janelaEvolucao} meses`}
                         </div>
                       </div>
                       {renderControlesGrafico()}
@@ -4075,10 +4524,10 @@ export const Indicadores: React.FC = () => {
                 <div className="hc-bi-panel h-100">
                   <div className="mb-2">
                     <div className="hc-bi-panel-title">Distribuição por Etapa do Ciclo</div>
-                    <div className="hc-bi-panel-subtitle">Status dos dispositivos analisados e concluídos no período</div>
+                    <div className="hc-bi-panel-subtitle">Todos os gabaritos ativos e os concluídos no período</div>
                   </div>
 
-                  {biGabaritos.escopoPeriodo.length === 0 ? (
+                  {biGabaritos.statusDistTotal === 0 ? (
                     <div className="flex-grow-1 d-flex flex-column align-items-center justify-content-center py-4 text-center">
                       <i className="bi bi-pie-chart fs-2" style={{ color: '#94a3b8' }}></i>
                       <span className="small fw-semibold mt-2" style={{ color: '#475569' }}>Sem gabaritos no período filtrado</span>
@@ -4113,7 +4562,7 @@ export const Indicadores: React.FC = () => {
                                 {st.name}
                               </span>
                               <span className="fw-bold" style={{ fontSize: '0.82rem', color: '#0f172a' }}>
-                                {st.value} <span style={{ color: '#64748b', fontSize: '0.72rem' }}>({pct(st.value, biGabaritos.escopoPeriodo.length)}%)</span>
+                                {st.value} <span style={{ color: '#64748b', fontSize: '0.72rem' }}>({pct(st.value, biGabaritos.statusDistTotal)}%)</span>
                               </span>
                             </div>
                           </div>
@@ -4126,12 +4575,12 @@ export const Indicadores: React.FC = () => {
             </div>
 
             <div className="row g-3">
-              {/* Esforço por Categoria de Hora + Porte Dimensional */}
+              {/* Esforço por Categoria de Hora e Carteira WIP */}
               <div className="col-lg-5">
                 <div className="hc-bi-panel h-100 justify-content-between">
                   <div>
-                    <div className="hc-bi-panel-title mb-1">Composição de Horas & Porte Dimensional</div>
-                    <div className="hc-bi-panel-subtitle mb-3">Divisão de esforço técnico (R$ 84,00/h) e concluídos por porte</div>
+                    <div className="hc-bi-panel-title mb-1">Composição de Horas & Carteira Ativa</div>
+                    <div className="hc-bi-panel-subtitle mb-3">Horas acumuladas nos itens concluídos no período e no WIP ativo</div>
 
                     <div className="d-flex flex-column gap-2.5 mb-3">
                       {[
@@ -4159,20 +4608,17 @@ export const Indicadores: React.FC = () => {
                   </div>
 
                   <div className="pt-2" style={{ borderTop: '1px solid #e2e8f0' }}>
-                    <div className="text-uppercase fw-bold mb-2" style={{ fontSize: '0.7rem', letterSpacing: '0.04em', color: '#475569' }}>
-                      Concluídos vs Total por Porte Dimensional
+                    <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
+                      <span className="fw-semibold" style={{ fontSize: '0.76rem', color: '#475569' }}>Concluído no período</span>
+                      <span className="fw-bold tabular-nums" style={{ fontSize: '0.8rem', color: '#15803d' }}>
+                        {biGabaritos.horasConcluidasPeriodo.toFixed(1)}h · {formatBRLCompact(biGabaritos.capexConcluidoPeriodo)}
+                      </span>
                     </div>
-                    <div className="row g-2">
-                      {biGabaritos.porteDist.map(p => (
-                        <div className="col-4" key={p.sigla}>
-                          <div className="p-2 rounded-3 text-center tabular-nums" style={{ backgroundColor: '#f8fafc', border: '1px solid #cbd5e1' }}>
-                            <div className="fw-bold" style={{ fontSize: '1.05rem', color: '#16a34a' }}>
-                              {p.concluidos} <span style={{ fontSize: '0.76rem', color: '#64748b', fontWeight: 700 }}>/ {p.qtd}</span>
-                            </div>
-                            <div className="fw-bold text-truncate" style={{ fontSize: '0.71rem', color: '#334155' }}>Porte {p.sigla} concl.</div>
-                          </div>
-                        </div>
-                      ))}
+                    <div className="d-flex justify-content-between align-items-center gap-2">
+                      <span className="fw-semibold" style={{ fontSize: '0.76rem', color: '#475569' }}>WIP ativo</span>
+                      <span className="fw-bold tabular-nums" style={{ fontSize: '0.8rem', color: '#2563eb' }}>
+                        {biGabaritos.horasWIP.toFixed(1)}h · {formatBRLCompact(biGabaritos.capexWIP)}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -4184,7 +4630,7 @@ export const Indicadores: React.FC = () => {
                   <div className="d-flex justify-content-between align-items-center mb-3">
                     <div>
                       <div className="hc-bi-panel-title">Maiores Ativos Imobilizados (Gabaritos)</div>
-                      <div className="hc-bi-panel-subtitle">Ranking por valor consolidado (Base + Melhorias) e esforço aplicado</div>
+                      <div className="hc-bi-panel-subtitle">Ranking por CAPEX (Base + Melhoria) e esforço acumulado</div>
                     </div>
                     <button
                       type="button"
@@ -4241,7 +4687,7 @@ export const Indicadores: React.FC = () => {
                               {g.nome || 'Dispositivo sem nome'}
                             </div>
                             <div className="text-truncate" style={{ fontSize: '0.73rem', color: '#475569', fontWeight: 600 }}>
-                              {g.conjunto || 'Sem conjunto'} · Porte {g.tamanho || 'M'}
+                              {g.conjunto || 'Sem conjunto'}
                             </div>
                           </div>
                           <div className="tabular-nums">
@@ -4279,7 +4725,7 @@ export const Indicadores: React.FC = () => {
               <KpiCardBI
                 titulo={modoPeriodo === 'month' ? `Concluídas em ${MESES_ABV[mesSelecionado - 1]}/${String(anoSelecionado).slice(2)}` : 'Compras & OPs Concluídas'}
                 valor={String(biComprasOps.totalEntregasPeriodo)}
-                subtitulo={`${biComprasOps.comprasConcluidasPeriodo.length} Compra(s) · ${biComprasOps.opsFinalizadasPeriodo.length} OP(s) finalizada(s)`}
+                subtitulo={`${pluralize(biComprasOps.comprasConcluidasPeriodo.length, 'compra', 'compras')} · ${pluralize(biComprasOps.opsFinalizadasPeriodo.length, 'OP finalizada', 'OPs finalizadas')}`}
                 detalheRodape={
                   modoPeriodo === 'month'
                     ? formatDeltaMes(biComprasOps.totalEntregasPeriodo, biComprasOps.entregasMesAnt, mesAnteriorInfo.label)
@@ -4290,18 +4736,18 @@ export const Indicadores: React.FC = () => {
                 onClick={() => abrirDrilldownComprasOps('concluidas')}
               />
               <KpiCardBI
-                titulo="Demanda Aberta no Período"
-                valor={String(biComprasOps.comprasFiltradas.length + biComprasOps.opsFiltradas.length)}
-                subtitulo={`${biComprasOps.comprasFiltradas.length} Compra(s) · ${biComprasOps.opsFiltradas.length} OP(s) solicitada(s)`}
-                detalheRodape={`${biComprasOps.comprasComOC.length} compra(s) com OC vinculada`}
+                titulo="Demandas Ainda Abertas no Período"
+                valor={String(biComprasOps.comprasAbertasPeriodo.length + biComprasOps.opsAbertasPeriodo.length)}
+                subtitulo={`${pluralize(biComprasOps.comprasAbertasPeriodo.length, 'compra ativa', 'compras ativas')} · ${pluralize(biComprasOps.opsAbertasPeriodo.length, 'OP ativa', 'OPs ativas')}`}
+                detalheRodape={`${pluralize(biComprasOps.comprasFiltradas.length + biComprasOps.opsFiltradas.length, 'solicitação criada', 'solicitações criadas')} no período · ${pluralize(biComprasOps.comprasComOC.length, 'compra com OC vinculada', 'compras com OC vinculadas')}`}
                 icone="bi-cart-check-fill"
                 corHex="#2563eb"
-                onClick={() => abrirDrilldownComprasOps('compras')}
+                onClick={() => abrirDrilldownComprasOps('abertas')}
               />
               <KpiCardBI
                 titulo="Alertas de SLA (> 5 dias)"
                 valor={String(biComprasOps.totalAtrasosSLA)}
-                subtitulo={`${biComprasOps.comprasAtrasadas.length} Compra(s) · ${biComprasOps.opsAtrasadas.length} OP(s) pendentes`}
+                subtitulo={`${pluralize(biComprasOps.comprasAtrasadas.length, 'compra', 'compras')} · ${pluralize(biComprasOps.opsAtrasadas.length, 'OP pendente', 'OPs pendentes')}`}
                 detalheRodape={biComprasOps.totalAtrasosSLA > 0 ? 'Exige tratativa prioritária' : '100% dentro do prazo operacional'}
                 icone={biComprasOps.totalAtrasosSLA > 0 ? 'bi-exclamation-triangle-fill' : 'bi-shield-check'}
                 corHex={biComprasOps.totalAtrasosSLA > 0 ? '#dc2626' : '#16a34a'}
@@ -4392,7 +4838,7 @@ export const Indicadores: React.FC = () => {
                     <div className="hc-bi-panel-subtitle mb-3">Proporção de etapas e entregas concluídas no período</div>
 
                     <div className="text-uppercase fw-bold mb-1.5" style={{ fontSize: '0.68rem', letterSpacing: '0.04em', color: '#475569' }}>
-                      Ciclo de Compras ({biComprasOps.comprasFiltradas.length} abertas · {biComprasOps.comprasConcluidasPeriodo.length} concluídas)
+                      Compras no escopo do período ({biComprasOps.comprasAbertasGlobal.length} ativas globalmente · {biComprasOps.comprasConcluidasPeriodo.length} concluídas no período)
                     </div>
                     <div className="row g-2 mb-3">
                       {biComprasOps.statusComprasDist.map(st => (
@@ -4409,7 +4855,7 @@ export const Indicadores: React.FC = () => {
                     </div>
 
                     <div className="text-uppercase fw-bold mb-1.5" style={{ fontSize: '0.68rem', letterSpacing: '0.04em', color: '#475569' }}>
-                      Ciclo de OPs ({biComprasOps.opsFiltradas.length} abertas · {biComprasOps.opsFinalizadasPeriodo.length} finalizadas)
+                      OPs no escopo do período ({biComprasOps.opsAbertasGlobal.length} ativas globalmente · {biComprasOps.opsFinalizadasPeriodo.length} finalizadas no período)
                     </div>
                     <div className="row g-2">
                       {biComprasOps.statusOpsDist.map(st => (
@@ -4533,7 +4979,7 @@ export const Indicadores: React.FC = () => {
                           <div className="tabular-nums">
                             <div className="fw-bold" style={{ fontSize: '0.82rem', color: item.atrasado ? '#dc2626' : '#1e293b' }}>
                               {item.atrasado && <i className="bi bi-exclamation-circle-fill me-1"></i>}
-                              {item.diasAberto} dia(s)
+                              Aberto há {pluralize(item.diasAberto, 'dia', 'dias')}
                             </div>
                             <div style={{ fontSize: '0.72rem', color: '#475569', fontWeight: 600 }}>Solic.: {item.data}</div>
                           </div>
@@ -4564,11 +5010,11 @@ export const Indicadores: React.FC = () => {
               <KpiCardBI
                 titulo={modoPeriodo === 'month' ? `Implementadas em ${MESES_ABV[mesSelecionado - 1]}/${String(anoSelecionado).slice(2)}` : 'Melhorias Implementadas'}
                 valor={String(biMelhorias.implementadas.length)}
-                subtitulo={`${biMelhorias.filtradas.length} aberta(s) no período`}
+                subtitulo={`${pluralize(biMelhorias.filtradas.length, 'aberta', 'abertas')} no período`}
                 detalheRodape={
                   modoPeriodo === 'month'
                     ? formatDeltaMes(biMelhorias.implementadas.length, biMelhorias.implementadasMesAnt, mesAnteriorInfo.label)
-                    : `${biMelhorias.vinculadasAtivo.length} vinculada(s) a Gabaritos/Ativos`
+                    : `${pluralize(biMelhorias.vinculadasAtivo.length, 'vinculada', 'vinculadas')} a Gabaritos/Ativos`
                 }
                 icone="bi-check2-circle"
                 corHex="#16a34a"
@@ -4578,7 +5024,11 @@ export const Indicadores: React.FC = () => {
                 titulo="Economia Anual Efetivada"
                 valor={formatBRLCompact(biMelhorias.economiaEfetivadaBruta)}
                 subtitulo={`Custo de implem.: ${formatBRLCompact(biMelhorias.custoEfetivado)}`}
-                detalheRodape="Apenas melhorias já Implementadas"
+                detalheRodape={
+                  biMelhorias.economiaEfetivadaBruta === 0 && biMelhorias.economiaPipelineBruta > 0
+                    ? `Pipeline ativo: ${formatBRLCompact(biMelhorias.economiaPipelineBruta)} em estudo/andamento`
+                    : 'Apenas melhorias já Implementadas'
+                }
                 icone="bi-graph-up-arrow"
                 corHex="#0d9488"
                 onClick={() => abrirDrilldownMelhorias('implementadas')}
@@ -4599,7 +5049,7 @@ export const Indicadores: React.FC = () => {
               <KpiCardBI
                 titulo="Potencial em Pipeline"
                 valor={formatBRLCompact(biMelhorias.economiaPipelineBruta)}
-                subtitulo={`${biMelhorias.emPipeline.length} iniciativa(s) em Estudo / Andamento`}
+                subtitulo={`${pluralize(biMelhorias.emPipeline.length, 'iniciativa em Estudo / Andamento', 'iniciativas em Estudo / Andamento')}`}
                 detalheRodape="Economia anual aguardando conclusão"
                 icone="bi-rocket-takeoff-fill"
                 corHex="#d97706"
@@ -4618,6 +5068,135 @@ export const Indicadores: React.FC = () => {
               linhaFinanceira={matrizMelhorias.linhaFinanceira}
               onClickTotalMes={(k, l) => abrirDrilldownConclusoesMesMelhorias(k, l, null)}
             />
+
+            <div className="hc-bi-panel">
+              <div className="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
+                <div>
+                  <div className="hc-bi-panel-title">Alterações de Gabaritos — Melhoria vs. Manutenção</div>
+                  <div className="hc-bi-panel-subtitle">
+                    Fonte: gabarito_alteracoes. Este resumo é separado do ROI de melhorias_processo.
+                    Escopo: WIP ativo + solicitações e conclusões do período selecionado.
+                  </div>
+                </div>
+                <span className="badge rounded-pill" style={{ backgroundColor: '#eff6ff', border: '1px solid #dbeafe', color: '#1d4ed8', padding: '5px 10px', fontSize: '0.72rem' }}>
+                  {pluralize(biMelhorias.alteracoesGabaritoEscopo.length, 'alteração', 'alterações')}
+                </span>
+              </div>
+
+              <div className="row g-2 mb-3">
+                {biMelhorias.resumoAlteracoesPorClassificacao.map(resumo => (
+                  <div className="col-md-6" key={resumo.tipo}>
+                    <div className="h-100 rounded-3 p-3" style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                      <div className="d-flex justify-content-between align-items-center gap-2 mb-2">
+                        <strong style={{ color: '#0f172a', fontSize: '0.88rem' }}>
+                          {resumo.tipo === 'Melhoria' ? 'Melhoria Técnica (CAPEX)' : 'Manutenção Corretiva (Despesa)'}
+                        </strong>
+                        <span className="badge rounded-pill" style={{
+                          backgroundColor: resumo.tipo === 'Melhoria' ? '#eff6ff' : '#fff7ed',
+                          border: `1px solid ${resumo.tipo === 'Melhoria' ? '#dbeafe' : '#fed7aa'}`,
+                          color: resumo.tipo === 'Melhoria' ? '#1d4ed8' : '#c2410c',
+                          padding: '4px 9px',
+                        }}>
+                          {pluralize(resumo.count, 'registro', 'registros')}
+                        </span>
+                      </div>
+                      <div className="d-flex flex-wrap gap-3 tabular-nums" style={{ fontSize: '0.76rem', color: '#475569' }}>
+                        <span><strong style={{ color: '#0f172a' }}>{resumo.hours.toFixed(1)}h</strong> no escopo</span>
+                        <span><strong style={{ color: '#0f172a' }}>{formatBRL(resumo.cost)}</strong> no escopo</span>
+                        <span><strong style={{ color: '#2563eb' }}>{resumo.activeCount}</strong> WIP · {resumo.activeHours.toFixed(1)}h · {formatBRL(resumo.activeCost)}</span>
+                        <span><strong style={{ color: '#16a34a' }}>{resumo.completedCount}</strong> concluídas no período · {resumo.completedHours.toFixed(1)}h · {formatBRL(resumo.completedCost)}</span>
+                      </div>
+                      <div className="d-flex flex-wrap gap-1 mt-2">
+                        {resumo.statusCounts.length > 0 ? resumo.statusCounts.map(status => (
+                          <span key={status.status} className="badge rounded-pill" style={{
+                            backgroundColor: `${status.color}14`,
+                            border: `1px solid ${status.color}35`,
+                            color: status.color,
+                            padding: '4px 8px',
+                            fontSize: '0.68rem',
+                          }}>
+                            {status.status}: {status.value}
+                          </span>
+                        )) : (
+                          <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Sem intervenções nesta classificação no escopo.</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {biMelhorias.alteracoesGabaritoEscopo.length === 0 ? (
+                <div className="text-center rounded-3 py-4" style={{ backgroundColor: '#f8fafc', border: '1px dashed #cbd5e1', color: '#64748b', fontSize: '0.82rem' }}>
+                  Nenhuma alteração de gabarito ativa ou movimentada no período selecionado.
+                </div>
+              ) : (
+                <div className="table-responsive rounded-3" style={{ maxHeight: '360px', border: '1px solid #e2e8f0' }}>
+                  <table className="table table-sm align-middle mb-0">
+                    <thead style={{ position: 'sticky', top: 0, zIndex: 1, backgroundColor: '#f8fafc' }}>
+                      <tr className="text-uppercase" style={{ fontSize: '0.66rem', letterSpacing: '0.04em', color: '#64748b' }}>
+                        <th className="px-3 py-2">Gabarito</th>
+                        <th className="py-2">Intervenção / Revisão</th>
+                        <th className="py-2">Classificação</th>
+                        <th className="py-2">Status</th>
+                        <th className="py-2 text-end">Horas</th>
+                        <th className="px-3 py-2 text-end">Custo</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {biMelhorias.alteracoesGabaritoEscopo.map((alteracao, index) => {
+                        const classificacao = alteracao.tipo_classificacao || 'Melhoria';
+                        const status = alteracao.status || 'Projeto';
+                        return (
+                          <tr key={`${alteracao.gabarito.id}-${alteracao.id ?? `${alteracao.revisao}-${index}`}`}>
+                            <td className="px-3 py-2">
+                              <strong className="d-block" style={{ color: '#0f172a', fontSize: '0.76rem' }}>
+                                {alteracao.gabarito.referencia?.trim() || `ID #${alteracao.gabarito.id}`}
+                              </strong>
+                              <span className="d-block text-truncate" style={{ maxWidth: '220px', color: '#64748b', fontSize: '0.7rem' }} title={alteracao.gabarito.nome}>
+                                {alteracao.gabarito.nome || 'Gabarito sem nome'}
+                              </span>
+                            </td>
+                            <td className="py-2">
+                              <span className="d-block text-truncate" style={{ maxWidth: '320px', color: '#1e293b', fontSize: '0.76rem' }} title={alteracao.motivo}>
+                                {alteracao.motivo || 'Sem descrição'}
+                              </span>
+                              <span style={{ color: '#64748b', fontSize: '0.68rem' }}>
+                                {alteracao.revisao} · Solicitada em {alteracao.data || '--/--/----'}
+                              </span>
+                            </td>
+                            <td className="py-2">
+                              <span className="badge rounded-pill" style={{
+                                backgroundColor: classificacao === 'Melhoria' ? '#eff6ff' : '#fff7ed',
+                                border: `1px solid ${classificacao === 'Melhoria' ? '#dbeafe' : '#fed7aa'}`,
+                                color: classificacao === 'Melhoria' ? '#1d4ed8' : '#c2410c',
+                                padding: '4px 8px',
+                                fontSize: '0.67rem',
+                              }}>{classificacao}</span>
+                            </td>
+                            <td className="py-2">
+                              <span className="badge rounded-pill" style={{
+                                backgroundColor: `${statusColorHex(status)}14`,
+                                border: `1px solid ${statusColorHex(status)}35`,
+                                color: statusColorHex(status),
+                                padding: '4px 8px',
+                                fontSize: '0.67rem',
+                              }}>{status}</span>
+                            </td>
+                            <td className="py-2 text-end tabular-nums" style={{ color: '#334155', fontSize: '0.75rem' }}>
+                              {(Number(alteracao.horas) || 0).toFixed(1)}h
+                            </td>
+                            <td className="px-3 py-2 text-end tabular-nums fw-bold" style={{ color: '#0f172a', fontSize: '0.75rem' }}>
+                              {formatBRL(getCustoAlteracao(alteracao))}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
 
             <div className="row g-3">
               {/* Evolução Mensal (Implementadas por Categoria vs Financeiro) */}
@@ -4721,7 +5300,7 @@ export const Indicadores: React.FC = () => {
                           onClick={() => {
                             if (cat.concluidas > 0) abrirDrilldownConclusoesMesMelhorias(null, textoPeriodoAtivo, cat.name);
                           }}
-                          title={cat.concluidas > 0 ? `Ver ${cat.concluidas} melhoria(s) implementada(s) em ${cat.name}` : undefined}
+                          title={cat.concluidas > 0 ? `Ver ${pluralize(cat.concluidas, 'melhoria implementada', 'melhorias implementadas')} em ${cat.name}` : undefined}
                         >
                           <div className="min-w-0 pe-2">
                             <div className="fw-bold text-truncate d-flex align-items-center gap-2" style={{ fontSize: '0.82rem', color: '#0f172a' }}>
@@ -4729,7 +5308,7 @@ export const Indicadores: React.FC = () => {
                               <span className="text-truncate">{cat.name}</span>
                             </div>
                             <div style={{ fontSize: '0.72rem', color: '#475569', fontWeight: 600 }}>
-                              <strong style={{ color: '#166534' }}>{cat.concluidas} implementada(s)</strong> · {cat.value} no escopo ({pct(cat.value, biMelhorias.escopoPeriodo.length)}%)
+                              <strong style={{ color: '#166534' }}>{pluralize(cat.concluidas, 'implementada', 'implementadas')}</strong> · {cat.value} no escopo ({pct(cat.value, biMelhorias.escopoPeriodo.length)}%)
                             </div>
                           </div>
                           <div className="text-end tabular-nums flex-shrink-0">
@@ -4765,7 +5344,7 @@ export const Indicadores: React.FC = () => {
                           <div className="min-w-0 pe-2">
                             <div className="fw-bold text-truncate" style={{ fontSize: '0.84rem', color: '#0f172a' }}>{item.setor}</div>
                             <div style={{ fontSize: '0.73rem', color: '#475569', fontWeight: 600 }}>
-                              <strong style={{ color: '#166534' }}>{item.concluidas} impl.</strong> / {item.qtd} registrada(s)
+                              <strong style={{ color: '#166534' }}>{item.concluidas} impl.</strong> / {pluralize(item.qtd, 'registrada', 'registradas')}
                             </div>
                           </div>
                           <span className="fw-bold flex-shrink-0" style={{ fontSize: '0.86rem', color: item.ganho >= 0 ? '#047857' : '#b91c1c' }}>
@@ -4876,17 +5455,17 @@ export const Indicadores: React.FC = () => {
               <KpiCardBI
                 titulo="Novos & Obras em Andamento"
                 valor={String(biInfra.filtrados.length)}
-                subtitulo={`${biInfra.emAndamento.length} projeto(s) em execução ativa`}
-                detalheRodape={`Escopo analisado: ${biInfra.escopoPeriodo.length} projeto(s)`}
+                subtitulo={`${pluralize(biInfra.emAndamento.length, 'projeto em execução ativa', 'projetos em execução ativa')}`}
+                detalheRodape={`Escopo ativo + concluído: ${pluralize(biInfra.escopoIndicadores.length, 'projeto', 'projetos')}`}
                 icone="bi-buildings-fill"
                 corHex="#2563eb"
-                onClick={() => abrirDrilldownInfra('todos')}
+                onClick={() => abrirDrilldownInfra('novos')}
               />
               <KpiCardBI
                 titulo="Valor Total Imobilizado"
                 valor={formatBRLCompact(biInfra.totalImobilizado)}
-                subtitulo={`Mat.: ${formatBRLCompact(biInfra.totalMaterial)} + M.O.: ${formatBRLCompact(biInfra.totalMaoObra)}`}
-                detalheRodape={`Ticket médio: ${formatBRLCompact(biInfra.escopoPeriodo.length ? biInfra.totalImobilizado / biInfra.escopoPeriodo.length : 0)}`}
+                subtitulo={`Concluído: ${formatBRLCompact(biInfra.valorProntoCapitalizar)} · WIP: ${formatBRLCompact(biInfra.valorEmObraWIP)}`}
+                detalheRodape={`Mat.: ${formatBRLCompact(biInfra.totalMaterial)} · M.O.: ${formatBRLCompact(biInfra.totalMaoObra)} · Ticket: ${formatBRLCompact(biInfra.escopoIndicadores.length ? biInfra.totalImobilizado / biInfra.escopoIndicadores.length : 0)}`}
                 icone="bi-bank2"
                 corHex="#0d9488"
                 onClick={() => abrirDrilldownInfra('capex')}
@@ -4894,8 +5473,8 @@ export const Indicadores: React.FC = () => {
               <KpiCardBI
                 titulo="Horas de Engenharia & Obra"
                 valor={`${biInfra.horasTotais.toFixed(1)}h`}
-                subtitulo={`Custo interno absorvido: ${formatBRLCompact(biInfra.totalMaoObra)}`}
-                detalheRodape={`Proj: ${biInfra.horasProjTotal.toFixed(0)}h · Cad: ${biInfra.horasCadTotal.toFixed(0)}h · Exec: ${biInfra.horasExecTotal.toFixed(0)}h`}
+                subtitulo={`Concluído: ${biInfra.horasConcluidasPeriodo.toFixed(1)}h · WIP: ${biInfra.horasWIP.toFixed(1)}h`}
+                detalheRodape={`Proj: ${biInfra.horasProjTotal.toFixed(0)}h · Cad: ${biInfra.horasCadTotal.toFixed(0)}h · Mont: ${biInfra.horasExecTotal.toFixed(0)}h`}
                 icone="bi-clock-history"
                 corHex="#0284c7"
                 onClick={() => abrirDrilldownInfra('horas')}
@@ -4984,7 +5563,7 @@ export const Indicadores: React.FC = () => {
                     <div className="hc-bi-panel-subtitle">Distribuição por etapa física e contábil</div>
                   </div>
 
-                  {biInfra.escopoPeriodo.length === 0 ? (
+                  {biInfra.statusDistTotal === 0 ? (
                     <div className="flex-grow-1 d-flex flex-column align-items-center justify-content-center py-4 text-center">
                       <i className="bi bi-buildings fs-2" style={{ color: '#94a3b8' }}></i>
                       <span className="small fw-semibold mt-2" style={{ color: '#475569' }}>Sem projetos de infraestrutura neste período</span>
@@ -5019,7 +5598,7 @@ export const Indicadores: React.FC = () => {
                                 {st.name}
                               </span>
                               <span className="fw-bold flex-shrink-0" style={{ fontSize: '0.8rem', color: '#0f172a' }}>
-                                {st.value} ({pct(st.value, biInfra.escopoPeriodo.length)}%)
+                                {st.value} ({pct(st.value, biInfra.statusDistTotal)}%)
                               </span>
                             </div>
                           </div>
@@ -5091,11 +5670,11 @@ export const Indicadores: React.FC = () => {
                       style={{ backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', fontSize: '0.76rem' }}
                       onClick={() => abrirDrilldownInfra('capex')}
                     >
-                      Ver todos ({biInfra.ranking.length})
+                      Ver todos ({biInfra.rankingIndicadores.length})
                     </button>
                   </div>
 
-                  {biInfra.ranking.length === 0 ? (
+                  {biInfra.rankingIndicadores.length === 0 ? (
                     <div className="flex-grow-1 d-flex flex-column align-items-center justify-content-center py-4 text-center">
                       <i className="bi bi-inbox fs-2" style={{ color: '#94a3b8' }}></i>
                       <span className="small fw-semibold mt-2" style={{ color: '#475569' }}>Nenhum projeto registrado neste período</span>
@@ -5110,7 +5689,7 @@ export const Indicadores: React.FC = () => {
                         <div className="text-center">Status</div>
                       </div>
 
-                      {biInfra.ranking.slice(0, 5).map((p, idx) => (
+                      {biInfra.rankingIndicadores.slice(0, 5).map((p, idx) => (
                         <div key={p.id} className="hc-bi-ranking-grid p-2 rounded-3" style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0' }}>
                           <div className="text-center fw-bold tabular-nums" style={{ fontSize: '0.8rem', color: idx === 0 ? '#d97706' : '#475569' }}>
                             {idx + 1}º
@@ -5172,9 +5751,17 @@ export const Indicadores: React.FC = () => {
         isOpen={isMatrizGeralOpen}
         onClose={() => setIsMatrizGeralOpen(false)}
         className="card border-0 shadow-lg d-flex flex-column overflow-hidden bg-white rounded-4"
-        style={{ width: '100%', maxWidth: '1080px', maxHeight: '88vh', animation: 'slideDownControl 0.2s ease-out' }}
+        style={{
+          width: 'min(94vw, 1080px)',
+          maxWidth: '1080px',
+          maxHeight: 'calc(100dvh - 32px)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          animation: 'slideDownControl 0.2s ease-out',
+        }}
       >
-        <div className="px-4 py-3 d-flex align-items-center justify-content-between bg-white flex-shrink-0" style={{ borderBottom: '1px solid #cbd5e1' }}>
+        <div className="app-modal-header px-4 py-3 d-flex align-items-center justify-content-between bg-white flex-shrink-0" style={{ borderBottom: '1px solid #cbd5e1', flexShrink: 0 }}>
           <div className="d-flex align-items-center gap-3 min-w-0">
             <div
               className="d-flex align-items-center justify-content-center flex-shrink-0"
@@ -5187,7 +5774,7 @@ export const Indicadores: React.FC = () => {
                 Fechamento Mensal Consolidado — Concluídos por Categoria
               </h5>
               <div className="text-truncate" style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 500 }}>
-                Visão comparativa de entregas concluídas mês a mês em Gabaritos, Compras, OPs, Melhorias e Infraestrutura
+                Visão comparativa de entregas concluídas mês a mês em Kanban, Gabaritos, Compras, OPs, Melhorias e Infraestrutura
               </div>
             </div>
           </div>
@@ -5215,7 +5802,7 @@ export const Indicadores: React.FC = () => {
           </div>
         </div>
 
-        <div className="p-4 flex-grow-1 overflow-auto custom-scrollbar" style={{ backgroundColor: '#f1f5f9' }}>
+        <div className="app-modal-body app-modal-scroll p-4 flex-grow-1 overflow-auto custom-scrollbar" style={{ backgroundColor: '#f1f5f9', flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
           <MatrizConclusaoMensal
             titulo={`Entregas Concluídas por Categoria (${janelaEvolucao} Meses)`}
             subtitulo="Clique em qualquer número verde para abrir a relação nominal dos itens concluídos daquela categoria no respectivo mês"
@@ -5231,12 +5818,12 @@ export const Indicadores: React.FC = () => {
               gabaritos.forEach(g => {
                 const dc = getDataConclusaoGabarito(g);
                 if (dc && toYearMonthKey(parseSystemDate(dc)) === monthKey) {
-                  const valorImob = (Number(g.custo_base_total ?? g.valor_total) || 0) + (Number(g.custo_alteracoes_total) || 0);
+                  const valorImob = getCustoBaseGabarito(g);
                   todasLinhas.push({
                     id: `all-gab-${g.id}`,
                     codigo: g.referencia?.trim() || 'Sem ref.',
                     titulo: g.nome || 'Gabarito concluído',
-                    subtitulo: `Módulo: Gabaritos · Porte ${g.tamanho || 'M'}`,
+                    subtitulo: `Módulo: Gabaritos · ${g.conjunto?.trim() || 'Sem conjunto'}`,
                     categoria: 'Gabarito Base',
                     valorPrincipal: formatBRL(valorImob),
                     data: formatDateBR(dc),
@@ -5247,12 +5834,12 @@ export const Indicadores: React.FC = () => {
                 (g.lista_alteracoes || []).forEach((a, idx) => {
                   const dca = getDataConclusaoAlteracao(a);
                   if (dca && toYearMonthKey(parseSystemDate(dca)) === monthKey) {
-                    const custo = Number(a.custo_total_alteracao) || ((Number(a.mp_custo_transformacao) || 0) + (Number(a.horas) || 0) * CUSTO_HORA_ENGENHARIA);
+                    const custo = getCustoAlteracao(a);
                     todasLinhas.push({
                       id: `all-alt-${g.id}-${idx}`,
                       codigo: g.referencia?.trim() || `ID #${g.id}`,
                       titulo: a.motivo || 'Alteração concluída',
-                      subtitulo: `Módulo: Gabaritos · ${a.revisao}`,
+                      subtitulo: `Módulo: Gabaritos · ${g.referencia?.trim() || 'Sem referência'} · ${g.nome || 'Gabarito'} · ${a.revisao}`,
                       categoria: `Alteração (${a.tipo_classificacao || 'Melhoria'})`,
                       valorPrincipal: formatBRL(custo),
                       data: formatDateBR(dca),
@@ -5280,6 +5867,22 @@ export const Indicadores: React.FC = () => {
                     statusColor: '#16a34a',
                   });
                 }
+              });
+
+              rotinaLogs.forEach(l => {
+                if (toYearMonthKey(parseSystemDate(l.data_execucao)) !== monthKey) return;
+                const tarefa = kanbanTasks.find(t => String(t.id) === String(l.tarefa_id));
+                todasLinhas.push({
+                  id: `all-kb-routine-${l.id}`,
+                  codigo: 'Rotina',
+                  titulo: tarefa?.title || l.tarefa_titulo || 'Check-in de rotina',
+                  subtitulo: `Módulo: Kanban · Execução por ${l.usuario_nome || 'Equipe'}`,
+                  categoria: 'Check-in de Rotina',
+                  valorPrincipal: l.no_prazo ? 'No Prazo' : 'Com Atraso',
+                  data: formatDateBR(l.data_execucao),
+                  status: l.no_prazo ? 'Concluído (No Prazo)' : 'Concluído (Atraso)',
+                  statusColor: l.no_prazo ? '#16a34a' : '#d97706',
+                });
               });
 
               compras.forEach(c => {
@@ -5318,7 +5921,7 @@ export const Indicadores: React.FC = () => {
                 }
               });
 
-              melhorias.forEach(m => {
+              biMelhorias.melhoriasNormalizadas.forEach(m => {
                 const dc = getDataConclusaoMelhoria(m);
                 if (dc && toYearMonthKey(parseSystemDate(dc)) === monthKey) {
                   const ganho = biMelhorias.ganhoAnual(m);
@@ -5355,8 +5958,8 @@ export const Indicadores: React.FC = () => {
 
               setDrilldown({
                 titulo: `Todas as Entregas Concluídas — ${monthLabel}`,
-                subtitulo: 'Relação consolidada de Gabaritos, Alterações, Compras, OPs, Melhorias e Infraestrutura finalizados no mês',
-                resumoBadge: `${todasLinhas.length} entrega(s)`,
+                subtitulo: 'Relação consolidada de Kanban, Gabaritos, Alterações, Compras, OPs, Melhorias e Infraestrutura finalizados no mês',
+                resumoBadge: pluralize(todasLinhas.length, 'entrega', 'entregas'),
                 rotaModulo: infoModuloAtivo.rota,
                 labelBotaoModulo: infoModuloAtivo.label,
                 colunas: { codigo: 'Código / Ref.', titulo: 'Descrição & Módulo', categoria: 'Categoria', metrica: 'Valor / Ciclo' },
@@ -5367,8 +5970,8 @@ export const Indicadores: React.FC = () => {
         </div>
 
         <div
-          className="px-4 py-3 d-flex align-items-center justify-content-between flex-shrink-0"
-          style={{ backgroundColor: '#f8fafc', borderTop: '1px solid #cbd5e1' }}
+          className="app-modal-footer px-4 py-3 d-flex align-items-center justify-content-between flex-shrink-0"
+          style={{ backgroundColor: '#f8fafc', borderTop: '1px solid #cbd5e1', flexShrink: 0 }}
         >
           <span style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 600 }}>
             Período global selecionado: <strong style={{ color: '#0f172a' }}>{textoPeriodoAtivo}</strong>
@@ -5388,155 +5991,226 @@ export const Indicadores: React.FC = () => {
       <ModalWrapper
         isOpen={Boolean(drilldown)}
         onClose={() => setDrilldown(null)}
-        className="card border-0 shadow-lg d-flex flex-column overflow-hidden bg-white rounded-4"
-        style={{ width: '100%', maxWidth: '1040px', maxHeight: '88vh', animation: 'slideDownControl 0.2s ease-out' }}
+        className="card border-0 shadow-lg d-flex flex-column overflow-hidden bg-white rounded-4 hc-bi-drilldown-modal"
+        style={{
+          width: 'min(94vw, 1040px)',
+          maxWidth: '1040px',
+          maxHeight: 'calc(100dvh - 32px)',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          animation: 'slideDownControl 0.2s ease-out',
+        }}
       >
         {drilldown && (
           <>
-            <div className="px-4 py-3 d-flex align-items-center justify-content-between bg-white flex-shrink-0" style={{ borderBottom: '1px solid #cbd5e1' }}>
+            <div className="app-modal-header hc-bi-drilldown-header px-4 py-3 d-flex align-items-center justify-content-between bg-white flex-shrink-0">
               <div className="d-flex align-items-center gap-3 min-w-0">
                 <div
-                  className="d-flex align-items-center justify-content-center flex-shrink-0"
-                  style={{ width: '42px', height: '42px', borderRadius: '12px', backgroundColor: '#eff6ff', border: '1px solid #bfdbfe', color: '#2563eb' }}
+                  className={`d-flex align-items-center justify-content-center flex-shrink-0 hc-bi-drilldown-icon-box is-${drilldownTheme.name}`}
                 >
-                  <i className="bi bi-table fs-5"></i>
+                  <i className={`bi ${drilldownTheme.icon}`}></i>
                 </div>
                 <div className="min-w-0">
                   <div className="d-flex align-items-center gap-2 flex-wrap">
-                    <h5 className="mb-0 fw-bold text-truncate" style={{ color: '#0f172a', fontSize: '1.05rem' }}>
+                    <h5 className="mb-0 fw-bold text-truncate hc-bi-drilldown-title">
                       {drilldown.titulo}
                     </h5>
                     <span
-                      className="badge rounded-pill px-2.5 py-1 fw-bold tabular-nums"
-                      style={{ backgroundColor: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe', fontSize: '0.73rem' }}
+                      className={`badge rounded-pill fw-bold tabular-nums hc-bi-drilldown-count is-${drilldownTheme.name}`}
                     >
                       {drilldown.resumoBadge}
                     </span>
                   </div>
-                  <div className="text-truncate" style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 500 }}>
+                  <div className="text-truncate hc-bi-drilldown-subtitle">
                     {drilldown.subtitulo}
                   </div>
                 </div>
               </div>
-              <button type="button" className="btn-close shadow-none ms-2" onClick={() => setDrilldown(null)} aria-label="Fechar"></button>
+              <button type="button" className="btn-close shadow-none ms-2 hc-bi-drilldown-close" onClick={() => setDrilldown(null)} aria-label="Fechar"></button>
             </div>
 
-            <div className="px-4 py-2.5 flex-shrink-0" style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-              <div className="position-relative">
-                <i className="bi bi-search position-absolute" style={{ top: '50%', left: '14px', transform: 'translateY(-50%)', color: '#475569' }}></i>
-                <input
-                  type="text"
-                  className="form-control shadow-none rounded-3"
-                  placeholder="Filtrar registros desta listagem..."
-                  style={{ paddingLeft: '40px', border: '1.5px solid #cbd5e1', color: '#0f172a', fontSize: '0.88rem', fontWeight: 500 }}
-                  value={buscaDrilldown}
-                  onChange={e => setBuscaDrilldown(e.target.value)}
-                />
-              </div>
-            </div>
+            <div className="app-modal-body hc-bi-drilldown-content">
+              {drilldown.linhas.length > 0 && (
+                <div className="hc-bi-drilldown-toolbar">
+                  <div className="hc-bi-drilldown-search">
+                    <i className="bi bi-search" aria-hidden="true"></i>
+                    <input
+                      type="text"
+                      className="form-control shadow-none"
+                      placeholder="Filtrar registros desta listagem..."
+                      aria-label="Filtrar registros desta listagem"
+                      value={buscaDrilldown}
+                      onChange={e => setBuscaDrilldown(e.target.value)}
+                    />
+                  </div>
+                  {drilldown.tipo && (
+                    <div className="hc-bi-drilldown-segmented" role="group" aria-label="Filtros rápidos">
+                      {([
+                        ['all', 'Todas'],
+                        ['overdue', 'Atrasadas'],
+                        ['highPriority', 'Alta Prioridade'],
+                      ] as const).map(([value, label]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          className={filtroRapidoDrilldown === value ? 'is-active' : ''}
+                          aria-pressed={filtroRapidoDrilldown === value}
+                          onClick={() => setFiltroRapidoDrilldown(value)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
-            <div className="p-4 flex-grow-1 overflow-auto custom-scrollbar" style={{ backgroundColor: '#f1f5f9' }}>
               {linhasDrilldownFiltradas.length === 0 ? (
-                <div className="bg-white rounded-4 p-5 text-center" style={{ border: '1px solid #cbd5e1' }}>
-                  <i className="bi bi-inbox fs-1" style={{ color: '#64748b' }}></i>
-                  <h6 className="fw-bold mt-2 mb-1" style={{ color: '#0f172a' }}>Nenhum registro encontrado</h6>
-                  <p className="small mb-0" style={{ color: '#475569' }}>Não há registros correspondentes ao filtro atual neste período.</p>
+                <div className="hc-bi-drilldown-empty">
+                  <i className="bi bi-inbox" aria-hidden="true"></i>
+                  <h6>{drilldown.linhas.length === 0 ? 'Nenhum registro neste período' : 'Nenhum registro encontrado'}</h6>
+                  <p>
+                    {drilldown.linhas.length === 0
+                      ? 'Este indicador não possui registros para o período selecionado.'
+                      : 'Ajuste a busca ou os filtros para ver outros registros.'}
+                  </p>
                 </div>
               ) : (
-                <div className="d-flex flex-column gap-2">
-                  <div
-                    className="hc-bi-drilldown-grid px-3 pb-1 text-uppercase"
-                    style={{ fontSize: '0.7rem', fontWeight: 800, color: '#334155', letterSpacing: '0.04em' }}
-                  >
-                    <div>{drilldown.colunas.codigo}</div>
-                    <div>{drilldown.colunas.titulo}</div>
-                    <div>{drilldown.colunas.categoria}</div>
-                    <div>{drilldown.colunas.metrica}</div>
-                    <div className="text-center">Data</div>
-                    <div className="text-center">Status</div>
-                  </div>
-
-                  {linhasDrilldownFiltradas.map(row => (
-                    <div
-                      key={row.id}
-                      className="bg-white rounded-3 px-3 py-2.5 hc-bi-drilldown-grid"
-                      style={{
-                        border: '1px solid #cbd5e1',
-                        borderLeft: `5px solid ${row.statusColor}`,
-                        padding: '0.65rem 0.9rem',
-                      }}
-                    >
-                      <div>
-                        <button
-                          type="button"
-                          className="btn btn-sm p-0 border-0 bg-transparent text-start fw-bold tabular-nums text-truncate mw-100"
-                          style={{ color: '#1d4ed8', fontSize: '0.82rem' }}
-                          onClick={() => copiarCodigo(row.codigo)}
-                          title="Clique para copiar"
-                        >
-                          {row.codigo} <i className="bi bi-copy ms-1" style={{ fontSize: '0.68rem', color: '#64748b' }}></i>
-                        </button>
-                      </div>
-                      <div>
-                        <div className="fw-bold text-truncate" style={{ fontSize: '0.86rem', color: '#0f172a' }} title={row.titulo}>
-                          {row.titulo}
-                        </div>
-                        <div className="text-truncate" style={{ fontSize: '0.74rem', color: '#475569', fontWeight: 600 }} title={row.subtitulo}>
-                          {row.subtitulo}
-                        </div>
-                      </div>
-                      <div className="text-truncate fw-semibold" style={{ fontSize: '0.8rem', color: '#334155' }} title={row.categoria}>
-                        {row.categoria}
-                      </div>
-                      <div className="tabular-nums">
-                        <div className="fw-bold text-truncate" style={{ fontSize: '0.84rem', color: '#0f172a' }}>
-                          {row.valorPrincipal}
-                        </div>
-                        {row.valorSecundario && (
-                          <div className="text-truncate" style={{ fontSize: '0.72rem', color: '#475569', fontWeight: 600 }}>
-                            {row.valorSecundario}
-                          </div>
-                        )}
-                      </div>
-                      <div className="text-center tabular-nums fw-semibold" style={{ fontSize: '0.78rem', color: '#475569' }}>
-                        {row.data}
-                      </div>
-                      <div className="d-flex justify-content-center">
-                        <span
-                          className="badge rounded-pill px-2.5 py-1 fw-bold"
-                          style={{ backgroundColor: row.statusColor, color: '#ffffff', fontSize: '0.72rem' }}
-                        >
-                          {row.status}
-                        </span>
-                      </div>
+                <div className="hc-bi-drilldown-records-viewport">
+                  <div className="hc-bi-drilldown-records-content">
+                    <div className="hc-bi-drilldown-grid hc-bi-drilldown-record-grid hc-bi-drilldown-column-headings">
+                      <div>{drilldown.colunas.codigo}</div>
+                      <div>{drilldown.colunas.titulo}</div>
+                      <div>{drilldown.colunas.categoria}</div>
+                      <div>{drilldown.colunas.metrica}</div>
+                      <div className="text-center">Data</div>
+                      <div className="text-center">Status</div>
+                      <div aria-hidden="true"></div>
                     </div>
-                  ))}
+
+                    <div className="hc-bi-drilldown-record-list">
+                      {linhasDrilldownFiltradas.map(row => {
+                        const isCompleted = row.status.toLowerCase().includes('conclu') || row.statusColor.toLowerCase() === '#16a34a';
+                        const rowTone = row.dueDateState === 'overdue' ? 'is-overdue' : isCompleted ? 'is-completed' : 'is-active';
+                        const isNavigable = Boolean(row.kanbanTaskId);
+                        const checklistTotal = row.checklistTotal || 0;
+                        const checklistCompleted = row.checklistCompleted || 0;
+                        const checklistProgress = checklistTotal > 0 ? Math.min(100, (checklistCompleted / checklistTotal) * 100) : 0;
+                        const statusTone = row.status === 'Rotinas'
+                          ? 'is-routine'
+                          : row.dueDateState === 'overdue'
+                            ? 'is-overdue'
+                            : isCompleted
+                              ? 'is-completed'
+                              : 'is-default';
+
+                        return (
+                          <div
+                            key={row.id}
+                            className={`hc-bi-drilldown-grid hc-bi-drilldown-record-grid hc-bi-drilldown-row ${rowTone}${isNavigable ? ' is-navigable' : ''}`}
+                            role={isNavigable ? 'button' : undefined}
+                            tabIndex={isNavigable ? 0 : undefined}
+                            aria-label={isNavigable ? `Abrir ${row.titulo} no Kanban` : undefined}
+                            title={isNavigable ? 'Abrir tarefa no Kanban' : undefined}
+                            onClick={isNavigable ? () => {
+                              setDrilldown(null);
+                              navigate('/kanban', { state: { openKanbanTaskId: row.kanbanTaskId } });
+                            } : undefined}
+                            onKeyDown={isNavigable ? event => {
+                              if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
+                              event.preventDefault();
+                              setDrilldown(null);
+                              navigate('/kanban', { state: { openKanbanTaskId: row.kanbanTaskId } });
+                            } : undefined}
+                          >
+                            <div>
+                              <button
+                                type="button"
+                                className="hc-bi-drilldown-code"
+                                onClick={event => {
+                                  event.stopPropagation();
+                                  copiarCodigo(row.codigo);
+                                }}
+                                title="Clique para copiar"
+                              >
+                                {row.codigo} <i className="bi bi-copy" aria-hidden="true"></i>
+                              </button>
+                            </div>
+                            <div>
+                              <div className="hc-bi-drilldown-task-title" title={row.titulo}>{row.titulo}</div>
+                              <div className="hc-bi-drilldown-task-subtitle" title={row.subtitulo}>{row.subtitulo}</div>
+                            </div>
+                            <div className="hc-bi-drilldown-category" title={row.categoria}>{row.categoria}</div>
+                            <div className="hc-bi-drilldown-metric">
+                              {row.checklistTotal !== undefined ? (
+                                <>
+                                  {checklistTotal > 0 ? (
+                                    <div className="hc-bi-drilldown-checklist">
+                                      <div className={`hc-bi-drilldown-progress${checklistCompleted === checklistTotal ? ' is-complete' : ''}`}>
+                                        <span style={{ width: `${checklistProgress}%` }}></span>
+                                      </div>
+                                      <span>{checklistCompleted}/{checklistTotal} etapas</span>
+                                    </div>
+                                  ) : (
+                                    <div className="hc-bi-drilldown-no-checklist">Sem checklist</div>
+                                  )}
+                                  <div className={`hc-bi-drilldown-due-date is-${row.dueDateState || 'none'}`}>
+                                    {row.dueDateLabel || 'Sem prazo'}
+                                  </div>
+                                </>
+                              ) : (
+                                <>
+                                  <div className="hc-bi-drilldown-metric-primary">{row.valorPrincipal}</div>
+                                  {row.valorSecundario && <div className="hc-bi-drilldown-metric-secondary">{row.valorSecundario}</div>}
+                                </>
+                              )}
+                            </div>
+                            <div className="hc-bi-drilldown-date">{row.data}</div>
+                            <div className="hc-bi-drilldown-status">
+                              <span
+                                className={`hc-bi-drilldown-status-badge ${statusTone}`}
+                                style={{ '--hc-status-color': row.statusColor } as React.CSSProperties}
+                              >
+                                {row.status}
+                              </span>
+                            </div>
+                            <div className="hc-bi-drilldown-row-action">
+                              {isNavigable && <span>Abrir <span aria-hidden="true">→</span></span>}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
 
             <div
-              className="px-4 py-3 d-flex align-items-center justify-content-between flex-shrink-0"
-              style={{ backgroundColor: '#f8fafc', borderTop: '1px solid #cbd5e1' }}
+              className="app-modal-footer hc-bi-drilldown-footer px-4 py-3 d-flex align-items-center justify-content-between flex-shrink-0"
             >
-              <button
-                type="button"
-                className="btn bg-white px-3 py-1.5 rounded-3 fw-bold d-inline-flex align-items-center gap-2"
-                style={{ border: '1px solid #cbd5e1', color: '#1d4ed8', fontSize: '0.82rem' }}
-                onClick={() => {
-                  const target = drilldown.rotaModulo;
-                  setDrilldown(null);
-                  navigate(target);
-                }}
-              >
-                <span>{drilldown.labelBotaoModulo}</span>
-                <i className="bi bi-box-arrow-up-right" style={{ fontSize: '0.72rem' }}></i>
-              </button>
+              <div className="hc-bi-drilldown-footer-leading">
+                <button
+                  type="button"
+                  className="hc-bi-drilldown-module-button"
+                  onClick={() => {
+                    const target = drilldown.rotaModulo;
+                    setDrilldown(null);
+                    navigate(target);
+                  }}
+                >
+                  <span>{drilldown.labelBotaoModulo}</span>
+                  <i className="bi bi-box-arrow-up-right" aria-hidden="true"></i>
+                </button>
+                <span className="hc-bi-drilldown-record-count">
+                  Exibindo {linhasDrilldownFiltradas.length} de {drilldown.linhas.length} {drilldown.linhas.length === 1 ? 'registro' : 'registros'}
+                </span>
+              </div>
 
               <button
                 type="button"
-                className="btn btn-primary px-4 py-1.5 rounded-3 fw-bold shadow-sm"
-                style={{ fontSize: '0.82rem' }}
+                className="hc-bi-drilldown-close-button"
                 onClick={() => setDrilldown(null)}
               >
                 Fechar

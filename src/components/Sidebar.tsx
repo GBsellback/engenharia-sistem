@@ -678,14 +678,16 @@ export const Sidebar = ({ loggedUser, onUpdateUser }: SidebarProps) => {
               alignItems: "center",
               justifyContent: "center",
               padding: "16px",
+              boxSizing: "border-box",
             }}
             onClick={() => setIsProfileModalOpen(false)}
           >
             <div
-              className="card border-0 shadow-lg d-flex flex-column"
+              className="card border-0 shadow-lg d-flex flex-column app-adaptive-modal"
               style={{
-                width: "100%",
+                width: "min(94vw, 650px)",
                 maxWidth: "650px",
+                maxHeight: "calc(100dvh - 32px)",
                 borderRadius: "16px",
                 backgroundColor: "#ffffff",
                 overflow: "hidden",
@@ -695,6 +697,7 @@ export const Sidebar = ({ loggedUser, onUpdateUser }: SidebarProps) => {
             >
               {/* CABEÇALHO */}
               <div
+                className="app-modal-header"
                 style={{
                   padding: "16px 24px",
                   borderBottom: "1px solid #e2e8f0",
@@ -702,6 +705,7 @@ export const Sidebar = ({ loggedUser, onUpdateUser }: SidebarProps) => {
                   alignItems: "center",
                   justifyContent: "space-between",
                   backgroundColor: "#ffffff",
+                  flexShrink: 0,
                 }}
               >
                 <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
@@ -745,15 +749,29 @@ export const Sidebar = ({ loggedUser, onUpdateUser }: SidebarProps) => {
                 ></button>
               </div>
 
-              {/* CORPO DO FORMULÁRIO (100% SEM SCROLL VERTICAL) */}
-              <form onSubmit={handleSaveProfile}>
+              {/* CORPO DO FORMULÁRIO ADAPTATIVO */}
+              <form
+                onSubmit={handleSaveProfile}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  flex: "1 1 auto",
+                  minHeight: 0,
+                  overflow: "hidden",
+                  margin: 0,
+                }}
+              >
                 <div
+                  className="app-modal-body app-modal-scroll"
                   style={{
                     padding: "18px 24px",
                     backgroundColor: "#ffffff",
                     display: "flex",
                     flexDirection: "column",
                     gap: "16px",
+                    flex: "1 1 auto",
+                    minHeight: 0,
+                    overflowY: "auto",
                   }}
                 >
                   {/* BLOCO 1: AVATAR & IDENTIDADE VISUAL */}
@@ -1256,6 +1274,7 @@ export const Sidebar = ({ loggedUser, onUpdateUser }: SidebarProps) => {
 
                 {/* RODAPÉ */}
                 <div
+                  className="app-modal-footer"
                   style={{
                     padding: "14px 24px",
                     borderTop: "1px solid #e2e8f0",
@@ -1263,6 +1282,7 @@ export const Sidebar = ({ loggedUser, onUpdateUser }: SidebarProps) => {
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
+                    flexShrink: 0,
                   }}
                 >
                   <span style={{ fontSize: "0.75rem", color: "#64748b", display: "inline-flex", alignItems: "center", gap: "6px" }}>

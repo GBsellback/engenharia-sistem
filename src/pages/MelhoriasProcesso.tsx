@@ -6,6 +6,7 @@ import { DatePickerField } from '../components/DatePickerField';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { ModalWrapper } from '../components/ModalWrapper';
 import { SlidingTabs } from '../components/SlidingTabs';
+import { useContextMenu, type ContextMenuItem } from '../components/ContextMenuContext';
 
 export interface ProjetoVinculado {
   id: number;
@@ -196,7 +197,7 @@ const SelectStatusMelhoria: React.FC<{
             top: dropdownPosition.top,
             left: dropdownPosition.left,
             width: dropdownPosition.width,
-            zIndex: 3000,
+            zIndex: 9999,
             animation: 'slideDownControl 0.15s ease-out',
           }}
           onClick={(e) => e.stopPropagation()}
@@ -627,6 +628,7 @@ const SelectProjetosMelhoria: React.FC<{
 };
 
 export const MelhoriasProcesso = () => {
+  const { showContextMenu } = useContextMenu();
   const [melhorias, setMelhorias] = useState<Melhoria[]>([]);
   const [projetosInfra, setProjetosInfra] = useState<ProjetoInfra[]>([]);
   const [busca, setBusca] = useState('');
@@ -1021,6 +1023,21 @@ export const MelhoriasProcesso = () => {
     }
   };
 
+  const abrirMenuMelhoria = (event: React.MouseEvent<HTMLElement>, melhoria: Melhoria) => {
+    event.stopPropagation();
+    const nextStatus = getProximaEtapaMelhoria(melhoria.status);
+    const refs = (melhoria.projetos_vinculados || []).map(project => project.referencia).filter(Boolean);
+    const items: ContextMenuItem[] = [
+      { sectionTitle: melhoria.titulo || 'Melhoria de Processo' },
+      { label: 'Editar Melhoria', icon: <i className="bi bi-pencil" />, onClick: () => abrirModal(melhoria) },
+      { label: nextStatus ? `Avançar para ${nextStatus.proximo}` : 'Avançar Status', icon: <i className="bi bi-arrow-right" />, disabled: !nextStatus, onClick: () => nextStatus && void atualizarStatus(melhoria.id, nextStatus.proximo) },
+      ...(refs.length ? [{ label: 'Copiar Projeto Vinculado', icon: <i className="bi bi-clipboard" />, onClick: () => copiarReferencia(refs.join(', ')) }] : []),
+      { divider: true },
+      { label: 'Excluir Melhoria', icon: <i className="bi bi-trash" />, variant: 'danger', onClick: () => deletarMelhoria(melhoria.id) },
+    ];
+    showContextMenu(event, items);
+  };
+
   // Filtragem por busca (base para contadores das abas)
   const melhoriasPorBusca = useMemo(() => {
     const termo = busca.trim().toLowerCase();
@@ -1122,6 +1139,11 @@ export const MelhoriasProcesso = () => {
         gap: '12px',
         boxSizing: 'border-box',
       }}
+      onContextMenu={(event) => showContextMenu(event, [
+        { sectionTitle: 'Melhorias de Processo' },
+        { label: '+ Nova Melhoria', icon: <i className="bi bi-plus-lg" />, onClick: () => abrirModal() },
+        { label: 'Limpar Filtros', icon: <i className="bi bi-funnel" />, onClick: () => { setBusca(''); setFiltroStatus('Todos'); } },
+      ])}
     >
       {/* Cabeçalho */}
       <div
@@ -1294,6 +1316,7 @@ export const MelhoriasProcesso = () => {
                   className="rounded-4 hc-row-card flex-shrink-0"
                   style={{ '--status-color': hexColor, cursor: 'pointer' } as React.CSSProperties}
                   onClick={() => abrirModal(m)}
+                  onContextMenu={(event) => abrirMenuMelhoria(event, m)}
                 >
                   <div className="hc-grid-melhorias">
                     {/* Título & Data */}
@@ -1524,18 +1547,19 @@ export const MelhoriasProcesso = () => {
         onClose={() => setIsModalOpen(false)}
         className="modal-content bg-white border-0 shadow-lg rounded-4 hc-form-modal d-flex flex-column overflow-hidden"
         style={{
-          width: '95%',
+          width: 'min(94vw, 860px)',
           maxWidth: '860px',
-          maxHeight: '90vh',
+          maxHeight: 'calc(100dvh - 32px)',
           display: 'flex',
           flexDirection: 'column',
+          overflow: 'hidden',
           animation: 'slideDownControl 0.2s ease-out',
         }}
       >
         {/* Cabeçalho Fixo do Modal */}
         <div
-          className="d-flex align-items-center justify-content-between bg-white flex-shrink-0"
-          style={{ padding: '18px 28px', borderBottom: '1px solid #e2e8f0' }}
+          className="app-modal-header d-flex align-items-center justify-content-between bg-white flex-shrink-0"
+          style={{ padding: '18px 28px', borderBottom: '1px solid #e2e8f0', flexShrink: 0 }}
         >
           <div className="d-flex align-items-center gap-3">
             <div
@@ -1572,11 +1596,11 @@ export const MelhoriasProcesso = () => {
 
         {/* Corpo do Modal com Scroll Interno */}
         <div
-          className="modal-body custom-scrollbar"
+          className="modal-body app-modal-body app-modal-scroll custom-scrollbar"
           style={{
             padding: '24px 28px',
             overflowY: 'auto',
-            flex: 1,
+            flex: '1 1 auto',
             minHeight: 0,
             backgroundColor: '#ffffff',
           }}
@@ -1991,11 +2015,12 @@ export const MelhoriasProcesso = () => {
 
         {/* Rodapé Fixo do Modal */}
         <div
-          className="d-flex align-items-center justify-content-end gap-2 flex-shrink-0"
+          className="app-modal-footer d-flex align-items-center justify-content-end gap-2 flex-shrink-0"
           style={{
             padding: '16px 28px',
             backgroundColor: '#f8fafc',
             borderTop: '1px solid #e2e8f0',
+            flexShrink: 0,
           }}
         >
           <button

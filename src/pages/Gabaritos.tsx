@@ -1,16 +1,37 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useFloating, autoUpdate, offset, flip, shift, size, useDismiss, useInteractions } from '@floating-ui/react';
-import DatePicker from 'react-datepicker';
-import 'react-datepicker/dist/react-datepicker.css';
-import { ptBR } from 'date-fns/locale';
 import { AirbnbCalendar, DateRange } from '../components/AirbnbCalendar';
 import { SlidingTabs } from '../components/SlidingTabs';
 import { IsolatedTimeInput } from '../components/IsolatedTimeInput';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { ModalWrapper } from '../components/ModalWrapper';
+import { FormCustomSelect } from '../components/FormCustomSelect';
+import { DatePickerField } from '../components/DatePickerField';
 import { eachDayOfInterval, isWeekend } from 'date-fns';
+import ExcelJS from 'exceljs';
 import toast from 'react-hot-toast';
+import { useContextMenu, type ContextMenuItem } from '../components/ContextMenuContext';
+import './Gabaritos.css';
+import './ApontamentoHoras.css';
+
+const formatarHorasCompacto = (horas: number) =>
+  `${new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 }).format(horas)}h`;
+
+const ReportCheckbox = ({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
+}) => (
+  <span className="report-builder-checkbox">
+    <input type="checkbox" checked={checked} onChange={onChange} />
+    <span className="report-builder-checkbox-box" aria-hidden="true">
+      {checked && <i className="bi bi-check2" />}
+    </span>
+  </span>
+);
 
 // =========================================================================
 // 🚀 ARQUITETURA DE UI: SMART POPOVER (PORTAL + DISMISS + FLOATING UI)
@@ -46,7 +67,7 @@ const SmartPopover = ({ isOpen, onClose, trigger, children, matchWidth = false, 
         {trigger}
       </div>
       {isOpen && createPortal(
-        <div ref={refs.setFloating} style={{ ...floatingStyles, zIndex: 1060 }} {...getFloatingProps()}>
+        <div ref={refs.setFloating} style={{ ...floatingStyles, zIndex: 9999 }} {...getFloatingProps()}>
           {children}
         </div>,
         document.body
@@ -61,9 +82,12 @@ interface HistoricoGabarito {
 }
 
 interface AlteracaoItem {
+  id?: string | number;
+  gabarito_id?: string | number;
   revisao: string;
   motivo: string;
   data: string;
+  data_conclusao?: string | null;
   status: string;
   horas?: number;
   mp_custo_transformacao?: number;
@@ -77,9 +101,10 @@ interface GabaritoItem {
   nome: string;
   conjunto: string;
   refConjunto: string;
-  refMaquina?: string;
-  descMaquina?: string;
+  modeloMaquina?: string;
+  codigoContabil?: string;
   data: string;
+  dataConclusao?: string | null;
   status: string;
   revisao?: string;
   motivo?: string;
@@ -88,10 +113,10 @@ interface GabaritoItem {
   tamanho?: string;
   qtd?: number;
   custoTransformacao?: number;
-  horas?: number;
   horasProjeto?: number;
   horasCadastro?: number;
-  horasExecucao?: number;
+  horasMontagem?: number;
+  horasTotal?: number;
   custoExecucao?: number;
   valorTotal?: number;
   valorConsolidado?: number;
@@ -103,28 +128,154 @@ interface GabaritoItem {
   miniatura_conj?: string;
 }
 
+interface ProjetoInfraestruturaItem {
+  id: string | number;
+  referencia: string;
+  titulo: string;
+  status_atual: string;
+  data_criacao: string | Date;
+  data_conclusao?: string | Date | null;
+  horas_projeto: number;
+  horas_cadastro: number;
+  horas_montagem: number;
+  horas_total: number;
+  custo_material: number;
+  custo_mao_obra: number;
+  valor_imobilizado: number;
+}
+
+interface ItemFechamentoContabil {
+  id: string;
+  origem: 'Gabaritos Concluídos' | 'Gabaritos Parciais' | 'Alterações/Melhorias' | 'Projetos de Infraestrutura';
+  fonte: 'gabarito' | 'alteracao' | 'infraestrutura';
+  situacaoContabil: string;
+  statusAtual: string;
+  dataConclusao: string;
+  referencia: string;
+  titulo: string;
+  aplicacao: string;
+  modeloMaquina: string;
+  codigoContabil: string;
+  motivo: string;
+  revisao: string;
+  classificacao: string;
+  qtd: number;
+  horasProjeto: number;
+  horasCadastro: number;
+  horasMontagem: number;
+  horasTotal: number;
+  custoMaterial: number;
+  custoMaoObra: number;
+  valorTotal: number;
+}
+
+const numeroContabil = (value: unknown) => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const normalizarDataContabilISO = (value?: string | Date | null): string => {
+  if (!value) return '';
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+  }
+  const clean = String(value).trim().split('T')[0].split(' ')[0];
+  const br = clean.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+  return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : '';
+};
+
+const parseCodigosContabeis = (value: string | string[] | null | undefined): string[] => {
+  const entradas = Array.isArray(value) ? value : [value || ''];
+  const codigos: string[] = [];
+  const vistos = new Set<string>();
+
+  entradas.forEach((entrada) => {
+    String(entrada).split(',').forEach((parte) => {
+      const codigo = parte.trim();
+      const chave = codigo.toLocaleLowerCase();
+      if (codigo && !vistos.has(chave)) {
+        vistos.add(chave);
+        codigos.push(codigo);
+      }
+    });
+  });
+
+  return codigos;
+};
+
+const escaparHtml = (value: string): string => value
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+
 export const Gabaritos = () => {
+  const { showContextMenu } = useContextMenu();
   const [gabaritos, setGabaritos] = useState<GabaritoItem[]>([]);
+  const [projetosInfraestruturaRelatorio, setProjetosInfraestruturaRelatorio] = useState<ProjetoInfraestruturaItem[]>([]);
+  const [carregandoProjetosRelatorio, setCarregandoProjetosRelatorio] = useState(true);
+  const [erroProjetosRelatorio, setErroProjetosRelatorio] = useState('');
   const [carregando, setCarregando] = useState(true);
   const [abaAtiva, setAbaAtiva] = useState<'base' | 'alteracoes'>('base');
   const [termoBusca, setTermoBusca] = useState('');
   const [statusFiltro, setStatusFiltro] = useState<string>('Todos');
   const [statusFiltroAlt, setStatusFiltroAlt] = useState<string>('Todos');
+  const [ordemSequencia, setOrdemSequencia] = useState<'default' | 'asc' | 'desc'>('default');
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [sortMenuPosition, setSortMenuPosition] = useState<{ top: number; right: number } | null>(null);
+  const sortButtonRef = useRef<HTMLButtonElement>(null);
+  const sortMenuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!sortMenuOpen || !sortButtonRef.current || !sortMenuRef.current) return;
+    const triggerRect = sortButtonRef.current.getBoundingClientRect();
+    const menuRect = sortMenuRef.current.getBoundingClientRect();
+    setSortMenuPosition({
+      top: Math.max(12, Math.min(triggerRect.bottom + 6, window.innerHeight - menuRect.height - 12)),
+      right: Math.max(12, window.innerWidth - triggerRect.right),
+    });
+  }, [sortMenuOpen]);
+
+  useEffect(() => {
+    if (!sortMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!(event.target instanceof Node)) return;
+      if (sortButtonRef.current?.contains(event.target) || sortMenuRef.current?.contains(event.target)) return;
+      setSortMenuOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSortMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [sortMenuOpen]);
 
   const [buscaGabaritoModal, setBuscaGabaritoModal] = useState('');
   const [dropdownAberto, setDropdownAberto] = useState(false);
 
-  const [dropdownTamanhoAberto, setDropdownTamanhoAberto] = useState(false);
-
-  const [modalAcao, setModalAcao] = useState<'painel' | 'editar' | 'historico_alteracoes' | 'status' | 'detalhes' | 'detalhes_alteracao' | 'novo' | 'painel_alteracao' | 'editar_alteracao' | 'excluir_alteracao' | 'nova_alteracao_global' | 'excluir_gabarito' | 'relatorios' | 'horas_projeto' | 'horas_cadastro' | 'horas_execucao' | null>(null);
+  const [modalAcao, setModalAcao] = useState<'painel' | 'editar' | 'historico_alteracoes' | 'status' | 'detalhes' | 'detalhes_alteracao' | 'novo' | 'painel_alteracao' | 'editar_alteracao' | 'excluir_alteracao' | 'nova_alteracao_global' | 'excluir_gabarito' | 'relatorios' | 'horas_projeto' | 'horas_cadastro' | 'horas_montagem' | null>(null);
   const [itemSelecionado, setItemSelecionado] = useState<GabaritoItem | null>(null);
+  const [retornarAoHistoricoAlteracoes, setRetornarAoHistoricoAlteracoes] = useState(false);
+  const [gabaritoAlteracaoBloqueado, setGabaritoAlteracaoBloqueado] = useState(false);
   const [alteracaoSelecionada, setAlteracaoSelecionada] = useState<AlteracaoItem | null>(null);
-  const [sprints, setSprints] = useState<any[]>([]);
-  const [editingSprintId, setEditingSprintId] = useState<number | string | null>(null);
-  const [editingSprintData, setEditingSprintData] = useState<{ horaInicio: string; horaFim: string; observacao: string }>({ horaInicio: '', horaFim: '', observacao: '' });
-  const [hoursTab, setHoursTab] = useState<'auto' | 'manual'>('auto');
+  const [modoRascunhoHoras, setModoRascunhoHoras] = useState(false);
+  const [formDataAlteracaoRascunho, setFormDataAlteracaoRascunho] = useState<any>(null);
+  const [horasRascunho, setHorasRascunho] = useState<{ Projeto: number; Cadastro: number; Montagem: number }>({
+    Projeto: 0,
+    Cadastro: 0,
+    Montagem: 0,
+  });
+  const [directHoursInput, setDirectHoursInput] = useState('');
+  const [hoursTab, setHoursTab] = useState<'auto' | 'manual' | 'definir'>('auto');
   const [dateRange, setDateRange] = useState<DateRange | undefined>(undefined);
   const [savingBatch, setSavingBatch] = useState(false);
+  const [salvandoNovaAlteracao, setSalvandoNovaAlteracao] = useState(false);
 
   // Bloquear o scroll do body e da página quando qualquer modal de ação estiver aberto (evita scroll bleeding)
   useEffect(() => {
@@ -140,11 +291,19 @@ export const Gabaritos = () => {
   }, [modalAcao]);
 
   const [formData, setFormData] = useState<any>({});
+  const [codigoContabilDraft, setCodigoContabilDraft] = useState('');
   const [showStatusDropdown, setShowStatusDropdown] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [calendarView, setCalendarView] = useState(new Date());
 
+  const horasRascunhoPorCategoria = horasRascunho;
+  const totalHorasRascunho =
+    (Number(horasRascunho.Projeto) || 0) +
+    (Number(horasRascunho.Cadastro) || 0) +
+    (Number(horasRascunho.Montagem) || 0);
+
   const [tituloRelatorio, setTituloRelatorio] = useState('Relatório AGROSS');
+  const [tituloRelatorioEditado, setTituloRelatorioEditado] = useState(false);
   const [filtroRel, setFiltroRel] = useState({
     fonteDados: 'gabaritos',
     gabaritoId: '',
@@ -152,6 +311,28 @@ export const Gabaritos = () => {
     dataInicio: '',
     dataFim: ''
   });
+  const [competenciaMes, setCompetenciaMes] = useState(new Date().getMonth() + 1);
+  const [competenciaAno, setCompetenciaAno] = useState(new Date().getFullYear());
+  const [escopoFechamento, setEscopoFechamento] = useState({
+    gabaritosConcluidos: true,
+    gabaritosParciais: true,
+    alteracoes: true,
+    infraestrutura: true,
+  });
+  const [itensFechamentoSelecionados, setItensFechamentoSelecionados] = useState<string[]>([]);
+  const [buscaFechamento, setBuscaFechamento] = useState('');
+  const [filtroSituacaoFechamento, setFiltroSituacaoFechamento] = useState<'Todos' | 'Concluídos' | 'Parciais'>('Todos');
+
+  useEffect(() => {
+    if (modalAcao !== 'relatorios' || tituloRelatorioEditado) return;
+    if (filtroRel.fonteDados === 'gabaritos') {
+      setTituloRelatorio('Relatório de Inventário de Gabaritos');
+    } else if (filtroRel.fonteDados === 'alteracoes') {
+      setTituloRelatorio('Relatório de Manutenções e Melhorias');
+    } else {
+      setTituloRelatorio(`Fechamento Contábil - ${String(competenciaMes).padStart(2, '0')}/${competenciaAno}`);
+    }
+  }, [modalAcao, filtroRel.fonteDados, competenciaMes, competenciaAno, tituloRelatorioEditado]);
 
   const [imagemPreviewFullScreen, setImagemPreviewFullScreen] = useState<string | null>(null);
 
@@ -170,16 +351,204 @@ export const Gabaritos = () => {
     onConfirm: () => { }
   });
 
+  const [exportandoExcel, setExportandoExcel] = useState(false);
+
   const [colunasBase, setColunasBase] = useState({
+    miniatura: true,
     referencia: true, nome: true, conjunto: true, refConjunto: true,
-    refMaquina: true, descMaquina: true,
-    tamanho: true, qtd: true, horas: true, custo: true, valor: true,
-    status: true, data: true
+    modeloMaquina: true, codigoContabil: true,
+    tamanho: true, qtd: true,
+    horasProjeto: true, horasCadastro: true, horasMontagem: true, horasTotal: true,
+    custo: true, custoMaoObra: true, valor: true, status: true,
+    dataCriacao: true, dataConclusao: true
   });
 
   const [colunasAlt, setColunasAlt] = useState({
-    gabarito: true, nome: true, revisao: true, motivo: true, status: true, data: true
+    gabarito: true, revisao: true, classificacao: true, motivo: true,
+    dataSolicitacao: true, horas: true, custo: true, custoTotal: true,
+    status: true, dataConclusao: true, modeloMaquina: true, codigoContabil: true
   });
+  const chaveCompetencia = `${competenciaAno}-${String(competenciaMes).padStart(2, '0')}`;
+  const ultimoDiaCompetencia = String(new Date(competenciaAno, competenciaMes, 0).getDate()).padStart(2, '0');
+  const fimCompetenciaISO = `${chaveCompetencia}-${ultimoDiaCompetencia}`;
+  const todosItensFechamentoContabil = useMemo<ItemFechamentoContabil[]>(() => {
+    const itens: ItemFechamentoContabil[] = [];
+    const classificacaoGabarito = (status: string, projeto: number, cadastro: number, montagem: number) => {
+      if (status === 'Concluído') return 'Concluído';
+      if (montagem > 0) return 'Parcial — Em Execução/Montagem';
+      if (projeto > 0 && cadastro > 0) return 'Parcial — Projeto + Cadastro';
+      if (projeto > 0 && cadastro === 0) return 'Parcial — Projeto';
+      if (cadastro > 0 && projeto === 0) return 'Parcial — Cadastro';
+      return 'Parcial — Em Andamento';
+    };
+
+    gabaritos.forEach((gabarito) => {
+      const horasProjeto = numeroContabil(gabarito.horasProjeto);
+      const horasCadastro = numeroContabil(gabarito.horasCadastro);
+      const horasMontagem = numeroContabil(gabarito.horasMontagem);
+      const dataCriacao = normalizarDataContabilISO(gabarito.data);
+      const dataConclusao = normalizarDataContabilISO(gabarito.dataConclusao);
+      const concluido = gabarito.status === 'Concluído' && dataConclusao.startsWith(chaveCompetencia);
+      const parcial = gabarito.status !== 'Concluído' &&
+        (horasProjeto > 0 || horasCadastro > 0 || horasMontagem > 0) &&
+        Boolean(dataCriacao) && dataCriacao <= fimCompetenciaISO;
+
+      if (concluido || parcial) {
+        const custoMaterial = numeroContabil(gabarito.custoTransformacao);
+        const custoMaoObra = numeroContabil(gabarito.custoExecucao);
+        itens.push({
+          id: `gabarito:${gabarito.id}`,
+          origem: concluido ? 'Gabaritos Concluídos' : 'Gabaritos Parciais',
+          fonte: 'gabarito',
+          situacaoContabil: classificacaoGabarito(gabarito.status, horasProjeto, horasCadastro, horasMontagem),
+          statusAtual: gabarito.status,
+          dataConclusao: concluido ? dataConclusao : '',
+          referencia: gabarito.referencia || '',
+          titulo: gabarito.nome || '',
+          aplicacao: gabarito.conjunto || '',
+          modeloMaquina: gabarito.modeloMaquina || '',
+          codigoContabil: parseCodigosContabeis(gabarito.codigoContabil).join(', ') || 'Sem Código Contábil',
+          motivo: '',
+          revisao: '',
+          classificacao: '',
+          qtd: numeroContabil(gabarito.qtd),
+          horasProjeto,
+          horasCadastro,
+          horasMontagem,
+          horasTotal: numeroContabil(gabarito.horasTotal) || horasProjeto + horasCadastro + horasMontagem,
+          custoMaterial,
+          custoMaoObra,
+          valorTotal: numeroContabil(gabarito.valorTotal) || custoMaterial + custoMaoObra,
+        });
+      }
+
+      (gabarito.listaAlteracoes || []).forEach((alteracao, index) => {
+        const dataSolicitacao = normalizarDataContabilISO(alteracao.data);
+        const dataConclusaoAlteracao = normalizarDataContabilISO(alteracao.data_conclusao);
+        const alteracaoConcluida = alteracao.status === 'Concluído' && dataConclusaoAlteracao.startsWith(chaveCompetencia);
+        const alteracaoParcial = alteracao.status !== 'Concluído' &&
+          numeroContabil(alteracao.horas) > 0 &&
+          Boolean(dataSolicitacao) && dataSolicitacao <= fimCompetenciaISO;
+        if (!alteracaoConcluida && !alteracaoParcial) return;
+
+        const custoMaterial = numeroContabil(alteracao.mp_custo_transformacao);
+        const valorTotal = numeroContabil(alteracao.custo_total_alteracao);
+        const horas = numeroContabil(alteracao.horas);
+        itens.push({
+          id: `alteracao:${gabarito.id}:${alteracao.id ?? alteracao.revisao ?? index}`,
+          origem: 'Alterações/Melhorias',
+          fonte: 'alteracao',
+          situacaoContabil: alteracaoConcluida ? 'Concluído' : 'Parcial — Em Andamento',
+          statusAtual: alteracao.status,
+          dataConclusao: alteracaoConcluida ? dataConclusaoAlteracao : '',
+          referencia: gabarito.referencia || '',
+          titulo: gabarito.nome || '',
+          aplicacao: '',
+          modeloMaquina: '',
+          codigoContabil: parseCodigosContabeis(gabarito.codigoContabil).join(', ') || 'Sem Código Contábil',
+          motivo: alteracao.motivo || '',
+          revisao: alteracao.revisao || '',
+          classificacao: alteracao.tipo_classificacao || 'Melhoria',
+          qtd: 1,
+          horasProjeto: 0,
+          horasCadastro: 0,
+          horasMontagem: 0,
+          horasTotal: horas,
+          custoMaterial,
+          custoMaoObra: Math.max(0, valorTotal - custoMaterial),
+          valorTotal,
+        });
+      });
+    });
+
+    projetosInfraestruturaRelatorio.forEach((projeto) => {
+      const horasProjeto = numeroContabil(projeto.horas_projeto);
+      const horasCadastro = numeroContabil(projeto.horas_cadastro);
+      const horasMontagem = numeroContabil(projeto.horas_montagem);
+      const dataCriacao = normalizarDataContabilISO(projeto.data_criacao);
+      const dataConclusao = normalizarDataContabilISO(projeto.data_conclusao);
+      const concluido = projeto.status_atual === 'Concluído' && dataConclusao.startsWith(chaveCompetencia);
+      const parcial = projeto.status_atual !== 'Concluído' &&
+        (horasProjeto > 0 || horasCadastro > 0 || horasMontagem > 0) &&
+        Boolean(dataCriacao) && dataCriacao <= fimCompetenciaISO;
+      if (!concluido && !parcial) return;
+
+      itens.push({
+        id: `infraestrutura:${projeto.id}`,
+        origem: 'Projetos de Infraestrutura',
+        fonte: 'infraestrutura',
+        situacaoContabil: concluido ? 'Concluído' : 'Parcial — Em Andamento',
+        statusAtual: projeto.status_atual,
+        dataConclusao: concluido ? dataConclusao : '',
+        referencia: projeto.referencia || '',
+        titulo: projeto.titulo || '',
+        aplicacao: '',
+        modeloMaquina: '',
+        codigoContabil: 'Sem Código Contábil',
+        motivo: '',
+        revisao: '',
+        classificacao: '',
+        qtd: 1,
+        horasProjeto,
+        horasCadastro,
+        horasMontagem,
+        horasTotal: numeroContabil(projeto.horas_total) || horasProjeto + horasCadastro + horasMontagem,
+        custoMaterial: numeroContabil(projeto.custo_material),
+        custoMaoObra: numeroContabil(projeto.custo_mao_obra),
+        valorTotal: numeroContabil(projeto.valor_imobilizado),
+      });
+    });
+
+    return itens;
+  }, [gabaritos, projetosInfraestruturaRelatorio, chaveCompetencia, fimCompetenciaISO]);
+  const itensFechamentoContabil = useMemo(() => todosItensFechamentoContabil.filter((item) => {
+    if (item.origem === 'Gabaritos Concluídos') return escopoFechamento.gabaritosConcluidos;
+    if (item.origem === 'Gabaritos Parciais') return escopoFechamento.gabaritosParciais;
+    if (item.origem === 'Alterações/Melhorias') return escopoFechamento.alteracoes;
+    return escopoFechamento.infraestrutura;
+  }), [todosItensFechamentoContabil, escopoFechamento]);
+  const contagemEscopoFechamento = {
+    gabaritosConcluidos: todosItensFechamentoContabil.filter((item) => item.origem === 'Gabaritos Concluídos').length,
+    gabaritosParciais: todosItensFechamentoContabil.filter((item) => item.origem === 'Gabaritos Parciais').length,
+    alteracoes: todosItensFechamentoContabil.filter((item) => item.origem === 'Alterações/Melhorias').length,
+    infraestrutura: todosItensFechamentoContabil.filter((item) => item.origem === 'Projetos de Infraestrutura').length,
+  };
+  useEffect(() => {
+    if (modalAcao === 'relatorios' && filtroRel.fonteDados === 'fechamento') {
+      setItensFechamentoSelecionados(itensFechamentoContabil.map((item) => item.id));
+    }
+  }, [itensFechamentoContabil, modalAcao, filtroRel.fonteDados]);
+
+  const itensFechamentoSelecionadosLista = itensFechamentoContabil.filter((item) =>
+    itensFechamentoSelecionados.includes(item.id)
+  );
+  const itensFechamentoVisiveis = useMemo(() => {
+    const termo = buscaFechamento.trim().toLocaleLowerCase('pt-BR');
+    return itensFechamentoContabil.filter((item) => {
+      const correspondeSituacao = filtroSituacaoFechamento === 'Todos' ||
+        (filtroSituacaoFechamento === 'Concluídos' && item.situacaoContabil === 'Concluído') ||
+        (filtroSituacaoFechamento === 'Parciais' && item.situacaoContabil !== 'Concluído');
+      const textoBusca = [
+        item.referencia,
+        item.titulo,
+        item.codigoContabil,
+        item.revisao,
+        item.classificacao,
+        item.motivo,
+      ].join(' ').toLocaleLowerCase('pt-BR');
+      return correspondeSituacao && (!termo || textoBusca.includes(termo));
+    });
+  }, [itensFechamentoContabil, buscaFechamento, filtroSituacaoFechamento]);
+  const resumoFechamento = useMemo(() => itensFechamentoSelecionadosLista.reduce((resumo, item) => {
+    resumo.concluidos += item.situacaoContabil === 'Concluído' ? 1 : 0;
+    resumo.parciais += item.situacaoContabil === 'Concluído' ? 0 : 1;
+    resumo.horasProjeto += item.horasProjeto;
+    resumo.horasCadastro += item.horasCadastro;
+    resumo.horasMontagem += item.horasMontagem;
+    resumo.horasTotal += item.horasTotal;
+    resumo.valorTotal += item.valorTotal;
+    return resumo;
+  }, { concluidos: 0, parciais: 0, horasProjeto: 0, horasCadastro: 0, horasMontagem: 0, horasTotal: 0, valorTotal: 0 }), [itensFechamentoSelecionadosLista]);
 
   const statusList = ['Projeto', 'Fabricação', 'Tryout', 'Concluído'];
   const meses = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
@@ -216,62 +585,6 @@ export const Gabaritos = () => {
     return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   };
 
-  const renderAirbnbCalendarHeader = ({
-    date,
-    decreaseMonth,
-    increaseMonth,
-    prevMonthButtonDisabled,
-    nextMonthButtonDisabled,
-  }: {
-    date: Date;
-    decreaseMonth: () => void;
-    increaseMonth: () => void;
-    prevMonthButtonDisabled: boolean;
-    nextMonthButtonDisabled: boolean;
-  }) => {
-    const monthName = date.toLocaleDateString('pt-BR', { month: 'long' });
-    const year = date.getFullYear();
-    return (
-      <div className="airbnb-header">
-        <button
-          type="button"
-          onClick={decreaseMonth}
-          disabled={prevMonthButtonDisabled}
-          className="airbnb-header-btn"
-          title="Mês anterior"
-          aria-label="Mês anterior"
-        >
-          <i className="bi bi-chevron-left" style={{ fontSize: '0.8rem' }}></i>
-        </button>
-        <span className="airbnb-header-title text-capitalize">
-          {monthName} {year}
-        </span>
-        <button
-          type="button"
-          onClick={increaseMonth}
-          disabled={nextMonthButtonDisabled}
-          className="airbnb-header-btn"
-          title="Próximo mês"
-          aria-label="Próximo mês"
-        >
-          <i className="bi bi-chevron-right" style={{ fontSize: '0.8rem' }}></i>
-        </button>
-      </div>
-    );
-  };
-
-  const carregarSprints = async (idGabarito: string, categoria: string) => {
-    try {
-      const res = await fetch(`http://localhost:3000/api/gabaritos/${idGabarito}/apontamentos?categoria=${encodeURIComponent(categoria)}`);
-      if (res.ok) {
-        const data = await res.json();
-        setSprints(data);
-      }
-    } catch (e) {
-      console.error('Erro ao carregar apontamentos:', e);
-    }
-  };
-
   const calcularHoras = (inicio: string, fim: string) => {
     if (!inicio || !fim) return 0;
     const [ih, im] = inicio.split(':').map(Number);
@@ -281,70 +594,98 @@ export const Gabaritos = () => {
     return Math.round((minutes / 60) * 100) / 100;
   };
 
-  const handleSalvarEdicaoSprint = async () => {
-    if (!editingSprintId || !itemSelecionado || !modalAcao) return;
+  const getCategoriaDeAcaoHoras = (acao?: string | null): 'Projeto' | 'Cadastro' | 'Montagem' => {
+    if (acao === 'horas_projeto') return 'Projeto';
+    if (acao === 'horas_cadastro') return 'Cadastro';
+    return 'Montagem';
+  };
+
+  const getHorasCategoriaGabarito = (gab: GabaritoItem | null | undefined, cat: 'Projeto' | 'Cadastro' | 'Montagem') => {
+    if (!gab) return 0;
+    if (cat === 'Projeto') return Number(gab.horasProjeto || 0);
+    if (cat === 'Cadastro') return Number(gab.horasCadastro || 0);
+    return Number(gab.horasMontagem || 0);
+  };
+
+  const atualizarHorasGabaritoDireto = async (
+    modo: 'somar' | 'definir',
+    horasValor: number,
+    msgSucesso?: string,
+    categoriaOverride?: 'Projeto' | 'Cadastro' | 'Montagem'
+  ) => {
+    if ((!itemSelecionado && !modoRascunhoHoras) || !modalAcao) return;
+    const cat = categoriaOverride || getCategoriaDeAcaoHoras(modalAcao);
+
+    if (modoRascunhoHoras) {
+      let novoValorCat = 0;
+      setHorasRascunho(curr => {
+        const base = Number(curr[cat]) || 0;
+        novoValorCat = modo === 'definir'
+          ? Math.max(0, Math.round(horasValor * 100) / 100)
+          : Math.max(0, Math.round((base + horasValor) * 100) / 100);
+        return { ...curr, [cat]: novoValorCat };
+      });
+      setDirectHoursInput(
+        (modo === 'definir'
+          ? Math.max(0, Math.round(horasValor * 100) / 100)
+          : Math.max(0, Math.round(((Number(horasRascunho[cat]) || 0) + horasValor) * 100) / 100)
+        ).toFixed(2)
+      );
+      toast.success(msgSucesso || (modo === 'definir' ? `Rascunho de ${cat} ajustado!` : `Horas somadas ao rascunho de ${cat}!`));
+      return;
+    }
+
+    if (!itemSelecionado) return;
+    setSavingBatch(true);
     try {
-      const calcH = calcularHoras(editingSprintData.horaInicio, editingSprintData.horaFim);
-      if (!calcH || calcH <= 0) {
-        toast.error('O tempo de sessão deve ser maior que 0.');
-        return;
-      }
-      const cat = modalAcao === 'horas_projeto' ? 'Projeto' : modalAcao === 'horas_cadastro' ? 'Cadastro' : 'Execucao';
-      const response = await fetch(`http://localhost:3000/api/gabaritos/${itemSelecionado.id}/apontamentos/${editingSprintId}`, {
+      const response = await fetch(`http://localhost:3000/api/gabaritos/${itemSelecionado.id}/horas`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          hora_inicio: editingSprintData.horaInicio,
-          hora_fim: editingSprintData.horaFim,
-          horas: calcH,
-          observacao: editingSprintData.observacao
-        })
+          categoria: cat,
+          horas: horasValor,
+          modo,
+        }),
       });
-      if (!response.ok) throw new Error('Falha ao editar o apontamento.');
-      toast.success('Sessão atualizada!');
-      setEditingSprintId(null);
-      await carregarSprints(String(itemSelecionado.id), cat);
-      await carregarGabaritos();
-    } catch (error) {
-      console.error('Erro ao editar apontamento:', error);
-      toast.error('Erro ao editar apontamento.');
-    }
-  };
-
-  const handleExcluirSprint = async (sprintId: string | number) => {
-    if (!itemSelecionado || !modalAcao) return;
-    try {
-      const cat = modalAcao === 'horas_projeto' ? 'Projeto' : modalAcao === 'horas_cadastro' ? 'Cadastro' : 'Execucao';
-      const res = await fetch(`http://localhost:3000/api/gabaritos/${itemSelecionado.id}/apontamentos/${sprintId}`, { method: 'DELETE' });
-      if (res.ok) {
-        if (editingSprintId === sprintId) setEditingSprintId(null);
-        const sp = sprints.find(s => s.id === sprintId);
-        const hSub = sp ? (parseFloat(sp.horas) || 0) : 0;
-
-        setItemSelecionado(prev => {
-          if (!prev) return prev;
-          if (cat === 'Projeto') return { ...prev, horasProjeto: Math.max(0, (prev.horasProjeto || 0) - hSub) };
-          if (cat === 'Cadastro') return { ...prev, horasCadastro: Math.max(0, (prev.horasCadastro || 0) - hSub) };
-          return { ...prev, horasExecucao: Math.max(0, (prev.horasExecucao || 0) - hSub) };
-        });
-
-        toast.success('Sessão excluída!');
-        await carregarSprints(String(itemSelecionado.id), cat);
-        await carregarGabaritos();
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(payload?.erro || 'Erro ao atualizar horas do gabarito.');
       }
-    } catch (e) {
-      console.error('Erro ao excluir sprint:', e);
-      toast.error('Erro ao excluir apontamento.');
+
+      const hProj = Number(payload?.horas_projeto ?? itemSelecionado.horasProjeto ?? 0);
+      const hCad = Number(payload?.horas_cadastro ?? itemSelecionado.horasCadastro ?? 0);
+      const hMont = Number(payload?.horas_montagem ?? itemSelecionado.horasMontagem ?? 0);
+      const hTotal = Number(payload?.horas_total ?? (hProj + hCad + hMont));
+      const custoExec = Number(payload?.media_projeto_execucao ?? (hTotal * 60 * 1.4));
+      const valTotal = Number(payload?.valor_total ?? ((itemSelecionado.custoTransformacao || 0) + custoExec));
+
+      setItemSelecionado(prev => prev ? {
+        ...prev,
+        horasProjeto: hProj,
+        horasCadastro: hCad,
+        horasMontagem: hMont,
+        horasTotal: hTotal,
+        custoExecucao: custoExec,
+        valorTotal: valTotal,
+        custo_base_total: valTotal,
+        valorConsolidado: valTotal + (prev.custo_alteracoes_total || 0),
+      } : prev);
+
+      const valorDaCat = cat === 'Projeto' ? hProj : cat === 'Cadastro' ? hCad : hMont;
+      setDirectHoursInput(valorDaCat.toFixed(2));
+      carregarGabaritos();
+      toast.success(msgSucesso || (modo === 'definir' ? `Saldo de ${cat} atualizado!` : `Horas adicionadas em ${cat}!`));
+    } catch (error: any) {
+      console.error('Erro ao salvar horas do gabarito:', error);
+      toast.error(error?.message || 'Erro ao salvar horas do gabarito.');
+    } finally {
+      setSavingBatch(false);
     }
   };
 
   const saveSession = async (event?: Pick<React.FormEvent, 'preventDefault'>) => {
     event?.preventDefault();
-    if (!itemSelecionado || !modalAcao) return;
-    if (!formData.dataApt) {
-      toast.error('Informe a data da sessão.');
-      return;
-    }
+    if ((!itemSelecionado && !modoRascunhoHoras) || !modalAcao) return;
     const hInicioDOM = (document.getElementById('input-hora-inicio-h') as HTMLInputElement)?.value;
     const mInicioDOM = (document.getElementById('input-hora-inicio-m') as HTMLInputElement)?.value;
     const hFimDOM = (document.getElementById('input-hora-fim-h') as HTMLInputElement)?.value;
@@ -355,109 +696,47 @@ export const Gabaritos = () => {
 
     const hours = calcularHoras(finalInicio, finalFim);
     if (!hours || hours <= 0) {
-      toast.error('O tempo de sessão deve ser maior que 0.', { icon: '⚠️' });
+      toast.error('O tempo informado deve ser maior que 0.', { icon: '⚠️' });
       return;
     }
-    try {
-      const cat = modalAcao === 'horas_projeto' ? 'Projeto' : modalAcao === 'horas_cadastro' ? 'Cadastro' : 'Execucao';
-      const response = await fetch(`http://localhost:3000/api/gabaritos/${itemSelecionado.id}/apontamentos`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          categoria: cat,
-          data_apontamento: formData.dataApt,
-          hora_inicio: finalInicio,
-          hora_fim: finalFim,
-          horas: hours,
-          observacao: formData.obsApt || ''
-        })
-      });
-      if (!response.ok) throw new Error();
-
-      setItemSelecionado(prev => {
-        if (!prev) return prev;
-        if (cat === 'Projeto') return { ...prev, horasProjeto: (prev.horasProjeto || 0) + hours };
-        if (cat === 'Cadastro') return { ...prev, horasCadastro: (prev.horasCadastro || 0) + hours };
-        return { ...prev, horasExecucao: (prev.horasExecucao || 0) + hours };
-      });
-
-      toast.success('Sessão registrada!');
-      const hora = horaAtual();
-      setFormData((current: any) => ({ ...current, horaInicio: hora, horaFim: hora, obsApt: '' }));
-      localStorage.removeItem(`draft_sprint_${itemSelecionado.id}_${modalAcao}`);
-      await carregarSprints(String(itemSelecionado.id), cat);
-      await carregarGabaritos();
-      setTimeout(() => document.getElementById('input-hora-inicio-h')?.focus(), 100);
-    } catch (error) {
-      console.error('Erro ao salvar apontamento:', error);
-      toast.error('Erro ao salvar apontamento.');
-    }
+    const cat = getCategoriaDeAcaoHoras(modalAcao);
+    await atualizarHorasGabaritoDireto('somar', hours, `+${hours.toFixed(2)}h (${horasHHMM(hours)}) somadas em ${cat}!`);
+    const hora = horaAtual();
+    setFormData((current: any) => ({ ...current, horaInicio: hora, horaFim: hora }));
   };
 
   const registrarTurnosCompletosGabarito = async () => {
-    if (!itemSelecionado || !modalAcao || !dateRange?.from) return;
-    const cat = modalAcao === 'horas_projeto' ? 'Projeto' : modalAcao === 'horas_cadastro' ? 'Cadastro' : 'Execucao';
+    if ((!itemSelecionado && !modoRascunhoHoras) || !modalAcao || !dateRange?.from) return;
+    const cat = getCategoriaDeAcaoHoras(modalAcao);
     const endDate = dateRange.to || dateRange.from;
-    setSavingBatch(true);
-    const toastId = toast.loading('Gerando sessões de turno completo...');
-    let insertedSessions = 0;
-    let totalHorasAdicionadas = 0;
-    try {
-      const days = eachDayOfInterval({ start: dateRange.from, end: endDate }).filter(day => !isWeekend(day));
-      for (const day of days) {
-        const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
-        const shifts = [
-          { inicio: '07:10', fim: '11:40', horas: 4.5, observacao: 'Turno Manhã' },
-          { inicio: '12:50', fim: '17:08', horas: 4.3, observacao: 'Turno Tarde' }
-        ];
-        for (const shift of shifts) {
-          const response = await fetch(`http://localhost:3000/api/gabaritos/${itemSelecionado.id}/apontamentos`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              categoria: cat,
-              data_apontamento: date,
-              hora_inicio: shift.inicio,
-              hora_fim: shift.fim,
-              horas: shift.horas,
-              observacao: shift.observacao
-            })
-          });
-          if (!response.ok) throw new Error(`Falha ao registrar ${shift.observacao}`);
-          insertedSessions += 1;
-          totalHorasAdicionadas += shift.horas;
-        }
-      }
-      if (insertedSessions === 0) {
-        toast.error('O período selecionado não contém dias úteis (segunda a sexta).', { id: toastId });
-        return;
-      }
-      setDateRange(undefined);
-      setItemSelecionado(prev => {
-        if (!prev) return prev;
-        if (cat === 'Projeto') return { ...prev, horasProjeto: (prev.horasProjeto || 0) + totalHorasAdicionadas };
-        if (cat === 'Cadastro') return { ...prev, horasCadastro: (prev.horasCadastro || 0) + totalHorasAdicionadas };
-        return { ...prev, horasExecucao: (prev.horasExecucao || 0) + totalHorasAdicionadas };
-      });
-      await carregarGabaritos();
-      await carregarSprints(String(itemSelecionado.id), cat);
-      toast.success(`${insertedSessions} sessões registradas com sucesso (${totalHorasAdicionadas.toFixed(1)}h)!`, { id: toastId });
-    } catch (err: any) {
-      console.error('Erro ao gerar turnos completos:', err);
-      toast.error('Erro ao registrar turnos completos.', { id: toastId });
-    } finally {
-      setSavingBatch(false);
+    const days = eachDayOfInterval({ start: dateRange.from, end: endDate }).filter(day => !isWeekend(day));
+    if (days.length === 0) {
+      toast.error('O período selecionado não contém dias úteis (segunda a sexta).');
+      return;
     }
+    const totalHorasAdicionadas = Math.round(days.length * 8.8 * 100) / 100;
+    await atualizarHorasGabaritoDireto(
+      'somar',
+      totalHorasAdicionadas,
+      `${totalHorasAdicionadas.toFixed(1)}h (${days.length} ${days.length === 1 ? 'dia útil' : 'dias úteis'}) somadas em ${cat}!`
+    );
+    setDateRange(undefined);
   };
 
-  useEffect(() => {
-    if ((modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_execucao') && itemSelecionado) {
-      localStorage.setItem(`draft_sprint_${itemSelecionado.id}_${modalAcao}`, JSON.stringify(formData));
+  const salvarSaldoDiretoGabarito = async (event?: React.FormEvent) => {
+    event?.preventDefault();
+    if ((!itemSelecionado && !modoRascunhoHoras) || !modalAcao) return;
+    const normalizado = Number(String(directHoursInput).replace(',', '.'));
+    if (!Number.isFinite(normalizado) || normalizado < 0) {
+      toast.error('Informe um valor válido de horas (maior ou igual a zero).');
+      return;
     }
-  }, [formData, modalAcao, itemSelecionado]);
+    const cat = getCategoriaDeAcaoHoras(modalAcao);
+    await atualizarHorasGabaritoDireto('definir', normalizado, `Saldo de ${cat} definido para ${normalizado.toFixed(2)}h!`);
+  };
 
   const carregarGabaritos = () => {
-    fetch('http://localhost:3000/api/gabaritos')
+    return fetch('http://localhost:3000/api/gabaritos')
       .then((res) => {
         if (!res.ok) throw new Error(`Falha HTTP: ${res.status} ${res.statusText}`);
         return res.json();
@@ -466,10 +745,10 @@ export const Gabaritos = () => {
         try {
           const arraySeguro = Array.isArray(data) ? data : [];
           const dadosReais = arraySeguro.map((gab: any) => {
-            const h = Number(gab.horas) || 0;
+            const h = Number(gab.horas_total) || 0;
             const hProj = Number(gab.horas_projeto) || 0;
             const hCad = Number(gab.horas_cadastro) || 0;
-            const hMont = Number(gab.horas_execucao) || 0;
+            const hMont = Number(gab.horas_montagem) || 0;
             const transf = Number(gab.mp_custo_transformacao) || 0;
             const custoExecucaoCalc = Number(gab.media_projeto_execucao) || (60 * 1.4 * h);
             const valorTotalCalc = Number(gab.valor_total) || (transf + custoExecucaoCalc);
@@ -481,9 +760,10 @@ export const Gabaritos = () => {
               nome: gab.nome || '',
               conjunto: gab.conjunto || '',
               refConjunto: gab.ref_conjunto || '',
-              refMaquina: gab.ref_maquina || '',
-              descMaquina: gab.desc_maquina || '',
+              modeloMaquina: gab.modelo_maquina || '',
+              codigoContabil: gab.codigo_contabil || '',
               data: gab.data_criacao || '',
+              dataConclusao: gab.data_conclusao || '',
               status: gab.status_atual || 'Projeto',
               revisao: gab.revisao || 'Rev 00',
               motivo: gab.motivo || '',
@@ -491,10 +771,10 @@ export const Gabaritos = () => {
               tamanho: gab.tamanho || 'M',
               qtd: Number(gab.qtd) || 1,
               custoTransformacao: transf,
-              horas: h,
               horasProjeto: hProj,
               horasCadastro: hCad,
-              horasExecucao: hMont,
+              horasMontagem: hMont,
+              horasTotal: h,
               custoExecucao: custoExecucaoCalc,
               valorTotal: valorTotalCalc,
               valorConsolidado: valorConsolidadoCalc,
@@ -513,19 +793,66 @@ export const Gabaritos = () => {
             return updated || current;
           });
           setCarregando(false);
+          return dadosReais;
         } catch (errorMap) {
           rastrearErro('Mapeamento dos Dados do Inventário', errorMap);
           setCarregando(false);
+          return null;
         }
       })
       .catch((err) => {
         rastrearErro('Conexão com a API de Gabaritos', err);
         setCarregando(false);
+        return null;
       });
+  };
+
+  const carregarProjetosRelatorio = async () => {
+    setCarregandoProjetosRelatorio(true);
+    setErroProjetosRelatorio('');
+    try {
+      const response = await fetch('http://localhost:3000/api/projetos-melhoria');
+      if (!response.ok) throw new Error(`Falha HTTP: ${response.status} ${response.statusText}`);
+      const data: unknown = await response.json();
+      if (!Array.isArray(data)) throw new Error('A API de projetos de infraestrutura retornou um formato inválido.');
+      const parsed = data.map((row): ProjetoInfraestruturaItem => {
+        if (typeof row !== 'object' || row === null) {
+          throw new Error('A API de projetos de infraestrutura retornou um item inválido.');
+        }
+        const record = row as Record<string, unknown>;
+        if (record.id === undefined || record.id === null) {
+          throw new Error('A API de projetos de infraestrutura retornou um item sem identificador.');
+        }
+        return {
+          id: String(record.id),
+          referencia: String(record.referencia || ''),
+          titulo: String(record.titulo || ''),
+          status_atual: String(record.status_atual || ''),
+          data_criacao: (record.data_criacao as string | Date) || '',
+          data_conclusao: (record.data_conclusao as string | Date | null) || null,
+          horas_projeto: numeroContabil(record.horas_projeto),
+          horas_cadastro: numeroContabil(record.horas_cadastro),
+          horas_montagem: numeroContabil(record.horas_montagem),
+          horas_total: numeroContabil(record.horas_total),
+          custo_material: numeroContabil(record.custo_material),
+          custo_mao_obra: numeroContabil(record.custo_mao_obra),
+          valor_imobilizado: numeroContabil(record.valor_imobilizado),
+        };
+      });
+      setProjetosInfraestruturaRelatorio(parsed);
+      setErroProjetosRelatorio('');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('Falha ao carregar projetos para o fechamento contábil:', error);
+      setErroProjetosRelatorio(message);
+    } finally {
+      setCarregandoProjetosRelatorio(false);
+    }
   };
 
   useEffect(() => {
     carregarGabaritos();
+    void carregarProjetosRelatorio();
   }, []);
 
   const termo = termoBusca.trim().toLowerCase();
@@ -538,8 +865,8 @@ export const Gabaritos = () => {
         (gab.nome && gab.nome.toLowerCase().includes(termo)) ||
         (gab.conjunto && gab.conjunto.toLowerCase().includes(termo)) ||
         (gab.refConjunto && gab.refConjunto.toLowerCase().includes(termo)) ||
-        (gab.refMaquina && gab.refMaquina.toLowerCase().includes(termo)) ||
-        (gab.descMaquina && gab.descMaquina.toLowerCase().includes(termo)) ||
+        (gab.modeloMaquina && gab.modeloMaquina.toLowerCase().includes(termo)) ||
+        parseCodigosContabeis(gab.codigoContabil).some(codigo => codigo.toLowerCase().includes(termo)) ||
         (gab.status && gab.status.toLowerCase().includes(termo))
       );
     });
@@ -554,9 +881,20 @@ export const Gabaritos = () => {
   }), [gabaritosBusca]);
 
   const gabaritosFiltrados = useMemo(() => {
-    if (statusFiltro === 'Todos') return gabaritosBusca;
-    return gabaritosBusca.filter(gab => (gab.status || 'Projeto') === statusFiltro);
-  }, [gabaritosBusca, statusFiltro]);
+    const filtrados = statusFiltro === 'Todos'
+      ? gabaritosBusca
+      : gabaritosBusca.filter(gab => (gab.status || 'Projeto') === statusFiltro);
+    if (ordemSequencia === 'default') return filtrados;
+
+    return [...filtrados].sort((a, b) => {
+      const referenciaA = (a.referencia || '').trim();
+      const referenciaB = (b.referencia || '').trim();
+      if (!referenciaA) return referenciaB ? 1 : 0;
+      if (!referenciaB) return -1;
+      const comparacao = referenciaA.localeCompare(referenciaB, 'pt-BR', { numeric: true, sensitivity: 'base' });
+      return ordemSequencia === 'asc' ? comparacao : -comparacao;
+    });
+  }, [gabaritosBusca, statusFiltro, ordemSequencia]);
 
   const todasAlteracoesBusca = useMemo(() => {
     return gabaritos.flatMap(gab =>
@@ -570,8 +908,8 @@ export const Gabaritos = () => {
         (alt.gabaritoOriginal.referencia && alt.gabaritoOriginal.referencia.toLowerCase().includes(termo)) ||
         (alt.gabaritoOriginal.nome && alt.gabaritoOriginal.nome.toLowerCase().includes(termo)) ||
         (alt.gabaritoOriginal.conjunto && alt.gabaritoOriginal.conjunto.toLowerCase().includes(termo)) ||
-        (alt.gabaritoOriginal.refMaquina && alt.gabaritoOriginal.refMaquina.toLowerCase().includes(termo)) ||
-        (alt.gabaritoOriginal.descMaquina && alt.gabaritoOriginal.descMaquina.toLowerCase().includes(termo)) ||
+        (alt.gabaritoOriginal.modeloMaquina && alt.gabaritoOriginal.modeloMaquina.toLowerCase().includes(termo)) ||
+        parseCodigosContabeis(alt.gabaritoOriginal.codigoContabil).some(codigo => codigo.toLowerCase().includes(termo)) ||
         (alt.motivo && alt.motivo.toLowerCase().includes(termo)) ||
         (alt.status && alt.status.toLowerCase().includes(termo)) ||
         (alt.revisao && alt.revisao.toLowerCase().includes(termo))
@@ -850,7 +1188,15 @@ export const Gabaritos = () => {
   const handleVoltar = (e?: React.MouseEvent) => {
     if (e) { e.preventDefault(); e.stopPropagation(); }
 
-    if (modalAcao === 'detalhes' || modalAcao === 'editar' || modalAcao === 'historico_alteracoes' || modalAcao === 'excluir_gabarito' || modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_execucao') {
+    if (modoRascunhoHoras && (modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_montagem')) {
+      setFormData(formDataAlteracaoRascunho || {});
+      setFormDataAlteracaoRascunho(null);
+      setModoRascunhoHoras(false);
+      setModalAcao('nova_alteracao_global');
+      return;
+    }
+
+    if (modalAcao === 'detalhes' || modalAcao === 'editar' || modalAcao === 'historico_alteracoes' || modalAcao === 'excluir_gabarito' || modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_montagem') {
       setModalAcao('painel');
     } else if (modalAcao === 'editar_alteracao' || modalAcao === 'excluir_alteracao' || modalAcao === 'detalhes_alteracao') {
       setModalAcao('painel_alteracao');
@@ -858,36 +1204,59 @@ export const Gabaritos = () => {
       if (formData.isContextoAlteracao) setModalAcao('painel_alteracao');
       else setModalAcao('painel');
     } else {
+      if (modalAcao === 'nova_alteracao_global') {
+        setHorasRascunho({ Projeto: 0, Cadastro: 0, Montagem: 0 });
+        setFormDataAlteracaoRascunho(null);
+        setModoRascunhoHoras(false);
+        setGabaritoAlteracaoBloqueado(false);
+        if (retornarAoHistoricoAlteracoes) {
+          setRetornarAoHistoricoAlteracoes(false);
+          setModalAcao('historico_alteracoes');
+          return;
+        }
+      }
       setModalAcao(null);
     }
   };
 
-  const isSubModal = modalAcao === 'detalhes' || modalAcao === 'detalhes_alteracao' || modalAcao === 'editar' || modalAcao === 'historico_alteracoes' || modalAcao === 'status' || modalAcao === 'editar_alteracao' || modalAcao === 'excluir_alteracao' || modalAcao === 'excluir_gabarito' || modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_execucao';
+  const fecharModalAcao = () => {
+    if (modoRascunhoHoras || modalAcao === 'nova_alteracao_global') {
+      setHorasRascunho({ Projeto: 0, Cadastro: 0, Montagem: 0 });
+      setFormDataAlteracaoRascunho(null);
+      setModoRascunhoHoras(false);
+    }
+    setRetornarAoHistoricoAlteracoes(false);
+    setGabaritoAlteracaoBloqueado(false);
+    setModalAcao(null);
+  };
 
-  const abrirModalAcao = (acao: 'painel' | 'editar' | 'historico_alteracoes' | 'status' | 'detalhes' | 'detalhes_alteracao' | 'novo' | 'painel_alteracao' | 'editar_alteracao' | 'excluir_alteracao' | 'nova_alteracao_global' | 'excluir_gabarito' | 'relatorios' | 'horas_projeto' | 'horas_cadastro' | 'horas_execucao', item?: GabaritoItem | null, e?: React.MouseEvent) => {
+  const isSubModal = modalAcao === 'detalhes' || modalAcao === 'detalhes_alteracao' || modalAcao === 'editar' || modalAcao === 'historico_alteracoes' || modalAcao === 'status' || modalAcao === 'editar_alteracao' || modalAcao === 'excluir_alteracao' || modalAcao === 'excluir_gabarito' || modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_montagem' || (modalAcao === 'nova_alteracao_global' && retornarAoHistoricoAlteracoes);
+
+  const abrirModalAcao = (acao: 'painel' | 'editar' | 'historico_alteracoes' | 'status' | 'detalhes' | 'detalhes_alteracao' | 'novo' | 'painel_alteracao' | 'editar_alteracao' | 'excluir_alteracao' | 'nova_alteracao_global' | 'excluir_gabarito' | 'relatorios' | 'horas_projeto' | 'horas_cadastro' | 'horas_montagem', item?: GabaritoItem | null, e?: React.MouseEvent) => {
     try {
       if (e) e.stopPropagation();
 
+      setRetornarAoHistoricoAlteracoes(false);
+      setGabaritoAlteracaoBloqueado(false);
       if (item) setItemSelecionado(item);
 
       setModalAcao(acao);
       setShowStatusDropdown(false);
       setShowDatePicker(false);
-      setDropdownTamanhoAberto(false);
       setDropdownAberto(false);
 
       if (acao === 'novo') {
+        setCodigoContabilDraft('');
         setFormData({
           tipoCadastro: 'novo',
           nome: '',
           referencia: '',
           conjunto: '',
           refConjunto: '',
-          refMaquina: '',
-          descMaquina: '',
+          modeloMaquina: '',
+          codigoContabil: [],
           tamanho: 'M',
           qtd: 1,
-          horasExecucao: '',
           custoTransformacao: '',
           miniatura_disp: null,
           miniatura_conj: null,
@@ -897,32 +1266,54 @@ export const Gabaritos = () => {
           fileConj: null
         });
       } else if (acao === 'nova_alteracao_global') {
-        setFormData({ gabarito_id: '', motivo: '', tipo_classificacao: 'Melhoria' });
-        setBuscaGabaritoModal('');
+        setFormData({ gabarito_id: item?.id || '', motivo: '', tipo_classificacao: 'Melhoria' });
+        setBuscaGabaritoModal(item
+          ? `${item.referencia ? `${item.referencia} - ` : ''}${item.nome || `ID #${item.id}`}`
+          : '');
+        setGabaritoAlteracaoBloqueado(Boolean(item));
+        setDropdownAberto(false);
+        setHorasRascunho({ Projeto: 0, Cadastro: 0, Montagem: 0 });
+        setFormDataAlteracaoRascunho(null);
+        setModoRascunhoHoras(false);
       } else if (acao === 'relatorios') {
         setFiltroRel({ fonteDados: 'gabaritos', gabaritoId: '', status: '', dataInicio: '', dataFim: '' });
+        setCompetenciaMes(new Date().getMonth() + 1);
+        setCompetenciaAno(new Date().getFullYear());
+        setEscopoFechamento({ gabaritosConcluidos: true, gabaritosParciais: true, alteracoes: true, infraestrutura: true });
+        setItensFechamentoSelecionados([]);
         setTituloRelatorio('Relatório AGROSS');
+        setTituloRelatorioEditado(false);
         setBuscaGabaritoModal('');
         // Reseta os filtros para TODOS true ao abrir
-        setColunasBase({ referencia: true, nome: true, conjunto: true, refConjunto: true, refMaquina: true, descMaquina: true, tamanho: true, qtd: true, horas: true, custo: true, valor: true, status: true, data: true });
-        setColunasAlt({ gabarito: true, nome: true, revisao: true, motivo: true, status: true, data: true });
+        setColunasBase({
+          miniatura: true, referencia: true, nome: true, conjunto: true, refConjunto: true,
+          modeloMaquina: true, codigoContabil: true, tamanho: true, qtd: true,
+          horasProjeto: true, horasCadastro: true, horasMontagem: true, horasTotal: true,
+          custo: true, custoMaoObra: true, valor: true, status: true,
+          dataCriacao: true, dataConclusao: true
+        });
+        setColunasAlt({
+          gabarito: true, revisao: true, classificacao: true, motivo: true,
+          dataSolicitacao: true, horas: true, custo: true, custoTotal: true,
+          status: true, dataConclusao: true, modeloMaquina: true, codigoContabil: true
+        });
       } else if (acao === 'editar' && item) {
         setFormData({
           nome: item.nome,
           referencia: item.referencia,
           conjunto: item.conjunto,
           refConjunto: item.refConjunto,
-          refMaquina: item.refMaquina,
-          descMaquina: item.descMaquina,
+          modeloMaquina: item.modeloMaquina,
+          codigoContabil: parseCodigosContabeis(item.codigoContabil),
           tamanho: item.tamanho,
           qtd: item.qtd,
-          horasExecucao: item.horasExecucao,
           custoTransformacao: item.custoTransformacao,
           miniatura_disp: item.miniatura_disp,
           miniatura_conj: item.miniatura_conj,
           previewDisp: item.miniatura_disp,
           previewConj: item.miniatura_conj
         });
+        setCodigoContabilDraft('');
       } else if (acao === 'editar_alteracao' && alteracaoSelecionada) {
         setFormData({ motivo: alteracaoSelecionada.motivo, horasAlteracao: alteracaoSelecionada.horas || '', mpCustoAlteracao: alteracaoSelecionada.mp_custo_transformacao || '', tipo_classificacao: alteracaoSelecionada.tipo_classificacao || 'Melhoria' });
       } else if (acao === 'status') {
@@ -941,29 +1332,64 @@ export const Gabaritos = () => {
         const todayStr = new Date().toISOString().split('T')[0];
         setFormData({ status: getProximoStatus(statusAlvo, isContextoAlteracao, isManutencao), data: todayStr, isContextoAlteracao });
         setCalendarView(new Date());
-      } else if (acao === 'horas_projeto' || acao === 'horas_cadastro' || acao === 'horas_execucao') {
+      } else if (acao === 'horas_projeto' || acao === 'horas_cadastro' || acao === 'horas_montagem') {
+        setModoRascunhoHoras(false);
+        setFormDataAlteracaoRascunho(null);
         setDateRange(undefined);
         setHoursTab('auto');
-        setEditingSprintId(null);
-        const todayStr = new Date().toISOString().split('T')[0];
         const hora = horaAtual();
-        const draft = localStorage.getItem(`draft_sprint_${item?.id}_${acao}`);
-        if (draft) {
-          try {
-            const d = JSON.parse(draft);
-            setFormData({ dataApt: d.dataApt || todayStr, horaInicio: d.horaInicio || hora, horaFim: d.horaFim || hora, obsApt: d.obsApt || '' });
-          } catch {
-            setFormData({ dataApt: todayStr, horaInicio: hora, horaFim: hora, obsApt: '' });
-          }
-        } else {
-          setFormData({ dataApt: todayStr, horaInicio: hora, horaFim: hora, obsApt: '' });
-        }
-        const cat = acao === 'horas_projeto' ? 'Projeto' : acao === 'horas_cadastro' ? 'Cadastro' : 'Execucao';
-        if (item) carregarSprints(String(item.id), cat);
+        setFormData({ horaInicio: hora, horaFim: hora });
+        const cat = getCategoriaDeAcaoHoras(acao);
+        const alvo = item || itemSelecionado;
+        setDirectHoursInput(getHorasCategoriaGabarito(alvo, cat).toFixed(2));
       }
     } catch (error) {
       rastrearErro(`Abertura do Modal de Ação: ${acao}`, error);
     }
+  };
+
+  const abrirNovaAlteracaoDoHistorico = () => {
+    if (!itemSelecionado) return;
+
+    abrirModalAcao('nova_alteracao_global', itemSelecionado);
+    setRetornarAoHistoricoAlteracoes(true);
+    setFormData({
+      gabarito_id: itemSelecionado.id,
+      motivo: '',
+      tipo_classificacao: 'Melhoria',
+    });
+    setBuscaGabaritoModal(`${itemSelecionado.referencia ? `${itemSelecionado.referencia} - ` : ''}${itemSelecionado.nome || `ID #${itemSelecionado.id}`}`);
+    setDropdownAberto(false);
+  };
+
+  const abrirApontamentoRascunho = (categoria: 'Projeto' | 'Cadastro' | 'Montagem') => {
+    const acao = categoria === 'Projeto' ? 'horas_projeto' : categoria === 'Cadastro' ? 'horas_cadastro' : 'horas_montagem';
+    const hora = horaAtual();
+    setFormDataAlteracaoRascunho({ ...formData });
+    setFormData({ horaInicio: hora, horaFim: hora });
+    setDateRange(undefined);
+    setHoursTab('auto');
+    setDirectHoursInput((Number(horasRascunho[categoria]) || 0).toFixed(2));
+    setModoRascunhoHoras(true);
+    setModalAcao(acao);
+  };
+
+  const abrirMenuGabarito = (event: React.MouseEvent<HTMLElement>, item: GabaritoItem) => {
+    event.stopPropagation();
+    const items: ContextMenuItem[] = [
+      { sectionTitle: `Gabarito ${item.referencia || `#${item.id}`}` },
+      { label: 'Abrir Gestão do Gabarito', icon: <i className="bi bi-box-arrow-up-right" />, onClick: () => abrirModalAcao('painel', item) },
+      { label: 'Apontar Horas', icon: <i className="bi bi-stopwatch" />, onClick: () => abrirModalAcao('horas_projeto', item) },
+      { label: 'Editar Cadastro', icon: <i className="bi bi-pencil" />, onClick: () => abrirModalAcao('editar', item) },
+      { label: 'Nova Alteração', icon: <i className="bi bi-tools" />, onClick: () => abrirModalAcao('nova_alteracao_global', item) },
+      { label: 'Ver Custos', icon: <i className="bi bi-currency-dollar" />, onClick: () => abrirModalAcao('detalhes', item) },
+      { label: 'Copiar Referência', icon: <i className="bi bi-clipboard" />, onClick: () => copiarReferencia(item.referencia), disabled: !item.referencia?.trim() },
+      { divider: true },
+      { label: 'Avançar Etapa', icon: <i className="bi bi-arrow-right" />, disabled: !getProximoStatus(item.status), onClick: () => abrirModalAcao('status', item) },
+      { divider: true },
+      { label: 'Excluir Gabarito', icon: <i className="bi bi-trash" />, variant: 'danger', onClick: () => abrirModalAcao('excluir_gabarito', item) },
+    ];
+    showContextMenu(event, items);
   };
 
   const parseDecimalSeguro = (valor: string | number) => {
@@ -974,6 +1400,8 @@ export const Gabaritos = () => {
 
   const processarDadosRelatorio = () => {
     let dadosProcessados: any[] = [];
+
+    if (filtroRel.fonteDados === 'fechamento') return dadosProcessados;
 
     if (filtroRel.fonteDados === 'gabaritos') {
       dadosProcessados = [...gabaritos];
@@ -989,17 +1417,379 @@ export const Gabaritos = () => {
     if (filtroRel.status) {
       dadosProcessados = dadosProcessados.filter(item => item.status === filtroRel.status);
     }
+    const paraIso = (raw?: string | null) => {
+      if (!raw) return '';
+      const clean = String(raw).trim().split('T')[0].split(' ')[0];
+      const br = clean.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+      return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : '';
+    };
     if (filtroRel.dataInicio) {
-      dadosProcessados = dadosProcessados.filter(item => item.data && item.data >= filtroRel.dataInicio);
+      dadosProcessados = dadosProcessados.filter(item => {
+        const data = paraIso(item.data);
+        return data && data >= filtroRel.dataInicio;
+      });
     }
     if (filtroRel.dataFim) {
-      dadosProcessados = dadosProcessados.filter(item => item.data && item.data <= filtroRel.dataFim);
+      dadosProcessados = dadosProcessados.filter(item => {
+        const data = paraIso(item.data);
+        return data && data <= filtroRel.dataFim;
+      });
     }
 
     return dadosProcessados;
   };
 
-  const exportarCSV = () => {
+  const formatarDataRelatorioBR = (raw?: string | null): string => {
+    if (!raw) return '-';
+    const limpo = String(raw).trim().split('T')[0].split(' ')[0];
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(limpo)) return limpo;
+    const partesIso = limpo.split('-');
+    if (partesIso.length === 3 && partesIso[0].length === 4) {
+      return `${partesIso[2]}/${partesIso[1]}/${partesIso[0]}`;
+    }
+    return limpo || '-';
+  };
+
+  const converterDataExcel = (raw?: string | null): Date | string => {
+    if (!raw) return '';
+    const dataIso = String(raw).trim().split('T')[0].split(' ')[0];
+    const br = dataIso.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    const iso = br ? `${br[3]}-${br[2]}-${br[1]}` : dataIso;
+    const match = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : '';
+  };
+
+  const converterBlobParaPngBuffer = (blob: Blob): Promise<ArrayBuffer> => {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const maxW = 270;
+          const maxH = 180;
+          const ratio = Math.min(maxW / (img.naturalWidth || maxW), maxH / (img.naturalHeight || maxH), 1);
+          const targetW = Math.max(1, Math.round((img.naturalWidth || 90) * ratio));
+          const targetH = Math.max(1, Math.round((img.naturalHeight || 60) * ratio));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            URL.revokeObjectURL(objUrl);
+            reject(new Error('Contexto 2D indisponível'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          canvas.toBlob((pngBlob) => {
+            URL.revokeObjectURL(objUrl);
+            if (!pngBlob) {
+              reject(new Error('Falha ao converter imagem para PNG'));
+              return;
+            }
+            pngBlob.arrayBuffer().then(resolve).catch(reject);
+          }, 'image/png');
+        } catch (err) {
+          URL.revokeObjectURL(objUrl);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('Falha ao decodificar imagem'));
+      };
+      img.src = objUrl;
+    });
+  };
+
+  const carregarImagemParaExcel = async (
+    rawSrc?: string | null
+  ): Promise<{ buffer: ArrayBuffer; extension: 'png' | 'jpeg' } | null> => {
+    if (!rawSrc || !rawSrc.trim()) return null;
+    const src = rawSrc.trim();
+
+    try {
+      if (src.startsWith('data:image/')) {
+        const match = src.match(/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/);
+        if (!match) return null;
+        const subtype = match[1].toLowerCase();
+        const base64Data = match[2];
+        const binStr = window.atob(base64Data);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+
+        if (subtype === 'png') {
+          return { buffer: bytes.buffer, extension: 'png' };
+        }
+        if (subtype === 'jpeg' || subtype === 'jpg') {
+          return { buffer: bytes.buffer, extension: 'jpeg' };
+        }
+
+        const blob = new Blob([bytes], { type: `image/${subtype}` });
+        const pngBuffer = await converterBlobParaPngBuffer(blob);
+        return { buffer: pngBuffer, extension: 'png' };
+      }
+
+      const resolvedUrl = src.startsWith('/') ? `http://localhost:3000${src}` : src;
+      const response = await fetch(resolvedUrl);
+      if (!response.ok) return null;
+
+      const blob = await response.blob();
+      const mime = (blob.type || '').toLowerCase();
+      const lowerUrl = resolvedUrl.split('?')[0].toLowerCase();
+
+      if (mime === 'image/png' || (!mime && lowerUrl.endsWith('.png'))) {
+        const buffer = await blob.arrayBuffer();
+        return { buffer, extension: 'png' };
+      }
+      if (mime === 'image/jpeg' || mime === 'image/jpg' || (!mime && (lowerUrl.endsWith('.jpg') || lowerUrl.endsWith('.jpeg')))) {
+        const buffer = await blob.arrayBuffer();
+        return { buffer, extension: 'jpeg' };
+      }
+
+      // Converte automaticamente WEBP ou outros formatos para PNG compatível com Excel
+      const pngBuffer = await converterBlobParaPngBuffer(blob);
+      return { buffer: pngBuffer, extension: 'png' };
+    } catch {
+      return null;
+    }
+  };
+
+  const exportarFechamentoExcel = async () => {
+    if (escopoFechamento.infraestrutura && carregandoProjetosRelatorio) {
+      toast.error('Aguarde o carregamento dos projetos de infraestrutura antes de exportar.');
+      return;
+    }
+    if (escopoFechamento.infraestrutura && erroProjetosRelatorio) {
+      toast.error('Não é possível fechar com Projetos de Infraestrutura sem carregar os dados.');
+      return;
+    }
+    if (itensFechamentoSelecionadosLista.length === 0) {
+      toast.error('Selecione ao menos um item para gerar o fechamento.');
+      return;
+    }
+
+    setExportandoExcel(true);
+    try {
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'Sistema Engenharia de Processos - AGROSS';
+      workbook.created = new Date();
+      const competenceLabel = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' })
+        .format(new Date(competenciaAno, competenciaMes - 1, 1));
+      const currencyFmt = '"R$" #,##0.00';
+      const hoursFmt = '0.00"h"';
+      const dateFmt = 'dd/mm/yyyy';
+
+      const styleHeader = (worksheet: ExcelJS.Worksheet, rowNumber: number) => {
+        const row = worksheet.getRow(rowNumber);
+        row.height = 32;
+        row.eachCell((cell) => {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E3A5F' } };
+          cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+          cell.border = { bottom: { style: 'medium', color: { argb: 'FF3B82F6' } } };
+        });
+      };
+      const styleTotal = (worksheet: ExcelJS.Worksheet, rowNumber: number) => {
+        const row = worksheet.getRow(rowNumber);
+        row.height = 25;
+        row.eachCell((cell) => {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+          cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+          cell.border = { top: { style: 'medium', color: { argb: 'FF64748B' } } };
+        });
+      };
+      const fitColumns = (worksheet: ExcelJS.Worksheet) => {
+        const lengths: number[] = [];
+        worksheet.eachRow({ includeEmpty: false }, (row) => {
+          row.eachCell({ includeEmpty: false }, (cell, columnNumber) => {
+            const value = cell.value;
+            const display = value instanceof Date
+              ? formatarDataRelatorioBR(normalizarDataContabilISO(value))
+              : typeof value === 'object' && value !== null && 'result' in value
+                ? String((value as { result?: unknown }).result ?? '')
+                : String(value ?? '');
+            lengths[columnNumber] = Math.max(lengths[columnNumber] || 12, display.length + 2);
+          });
+        });
+        lengths.forEach((length, index) => {
+          if (length) worksheet.getColumn(index).width = Math.min(42, Math.max(12, length));
+        });
+      };
+      const addTable = (
+        worksheet: ExcelJS.Worksheet,
+        headerRowNumber: number,
+        headers: string[],
+        rows: (string | number | Date)[][],
+        totalColumns: [number, number],
+        hourColumns: number[] = [],
+        moneyColumns: number[] = [],
+        dateColumns: number[] = [],
+        rowFills?: string[],
+      ) => {
+        const headerRow = worksheet.getRow(headerRowNumber);
+        headerRow.values = headers;
+        styleHeader(worksheet, headerRowNumber);
+        const firstDataRow = headerRowNumber + 1;
+        rows.forEach((values, index) => {
+          const row = worksheet.addRow(values);
+          row.height = 24;
+          if (rowFills?.[index]) {
+            row.eachCell((cell) => {
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: rowFills[index] } };
+            });
+          }
+        });
+        const lastDataRow = firstDataRow + rows.length - 1;
+        const totalRowNumber = firstDataRow + rows.length;
+        worksheet.getCell(totalRowNumber, 1).value = 'TOTAL';
+        for (let column = totalColumns[0]; column <= totalColumns[1]; column++) {
+          worksheet.getCell(totalRowNumber, column).value = rows.length
+            ? { formula: `SUM(${worksheet.getColumn(column).letter}${firstDataRow}:${worksheet.getColumn(column).letter}${lastDataRow})` }
+            : 0;
+        }
+        styleTotal(worksheet, totalRowNumber);
+        for (let row = firstDataRow; row <= totalRowNumber; row++) {
+          hourColumns.forEach((column) => { worksheet.getCell(row, column).numFmt = hoursFmt; });
+          moneyColumns.forEach((column) => { worksheet.getCell(row, column).numFmt = currencyFmt; });
+          dateColumns.forEach((column) => { worksheet.getCell(row, column).numFmt = dateFmt; });
+        }
+        worksheet.autoFilter = {
+          from: { row: headerRowNumber, column: 1 },
+          to: { row: Math.max(headerRowNumber, lastDataRow), column: headers.length },
+        };
+        worksheet.views = [{ state: 'frozen', ySplit: headerRowNumber }];
+        return { firstDataRow, lastDataRow, totalRowNumber };
+      };
+      const totalFor = (rows: ItemFechamentoContabil[], key: keyof ItemFechamentoContabil) =>
+        rows.reduce((total, item) => total + numeroContabil(item[key]), 0);
+
+      const summarySheet = workbook.addWorksheet('Resumo Contábil');
+      summarySheet.mergeCells('A1:J1');
+      summarySheet.getCell('A1').value = `Fechamento Contábil - ${competenceLabel}`;
+      summarySheet.getCell('A1').font = { name: 'Segoe UI', size: 16, bold: true, color: { argb: 'FF1E3A5F' } };
+      summarySheet.getRow(1).height = 30;
+      summarySheet.getCell('A3').value = 'Competência';
+      summarySheet.getCell('B3').value = competenceLabel;
+      summarySheet.getCell('D3').value = 'Data de Emissão';
+      summarySheet.getCell('E3').value = new Date();
+      summarySheet.getCell('E3').numFmt = dateFmt;
+      summarySheet.getRow(3).font = { name: 'Segoe UI', size: 10, bold: true };
+      summarySheet.addRow([]);
+
+      const summaryHeaders = [
+        'Origem', 'Situação', 'Qtd.', 'Horas Projeto', 'Horas Cadastro', 'Horas Montagem',
+        'Horas Totais', 'Custo Mat. Prima', 'Custo Mão de Obra', 'Valor Total (R$)',
+      ];
+      const groups: { origem: ItemFechamentoContabil['origem']; situacao: 'Concluído' | 'Parcial' }[] = [
+        { origem: 'Gabaritos Concluídos', situacao: 'Concluído' },
+        { origem: 'Gabaritos Parciais', situacao: 'Parcial' },
+        { origem: 'Alterações/Melhorias', situacao: 'Concluído' },
+        { origem: 'Alterações/Melhorias', situacao: 'Parcial' },
+        { origem: 'Projetos de Infraestrutura', situacao: 'Concluído' },
+        { origem: 'Projetos de Infraestrutura', situacao: 'Parcial' },
+      ];
+      const summaryRows = groups.map((group) => {
+        const rows = itensFechamentoSelecionadosLista.filter((item) =>
+          item.origem === group.origem &&
+          (group.situacao === 'Concluído' ? item.situacaoContabil === 'Concluído' : item.situacaoContabil !== 'Concluído')
+        );
+        return [
+          group.origem, group.situacao, totalFor(rows, 'qtd'), totalFor(rows, 'horasProjeto'),
+          totalFor(rows, 'horasCadastro'), totalFor(rows, 'horasMontagem'), totalFor(rows, 'horasTotal'),
+          totalFor(rows, 'custoMaterial'), totalFor(rows, 'custoMaoObra'), totalFor(rows, 'valorTotal'),
+        ];
+      });
+      const summaryTableRange = addTable(summarySheet, 5, summaryHeaders, summaryRows, [3, 10], [4, 5, 6, 7], [8, 9, 10]);
+      summarySheet.getCell(summaryTableRange.totalRowNumber, 1).value = 'TOTAL GERAL';
+
+      const codeHeaderRow = summarySheet.rowCount + 3;
+      const byCode = new Map<string, ItemFechamentoContabil[]>();
+      itensFechamentoSelecionadosLista.forEach((item) => {
+        const code = parseCodigosContabeis(item.codigoContabil).join(', ') || 'Sem Código Contábil';
+        byCode.set(code, [...(byCode.get(code) || []), item]);
+      });
+      const codeRows = [...byCode.entries()]
+        .sort(([a], [b]) => a.localeCompare(b, 'pt-BR'))
+        .map(([code, rows]) => [code, totalFor(rows, 'qtd'), totalFor(rows, 'horasTotal'), totalFor(rows, 'valorTotal')]);
+      summarySheet.getRow(codeHeaderRow - 1).values = ['Agrupamento por Código Contábil'];
+      summarySheet.getCell(codeHeaderRow - 1, 1).font = { name: 'Segoe UI', size: 12, bold: true, color: { argb: 'FF1E3A5F' } };
+      addTable(summarySheet, codeHeaderRow, ['Código Contábil', 'Qtd.', 'Horas Totais', 'Valor Total'], codeRows, [2, 4], [3], [4]);
+      summarySheet.autoFilter = {
+        from: { row: 5, column: 1 },
+        to: { row: summaryTableRange.lastDataRow, column: summaryHeaders.length },
+      };
+      summarySheet.views = [{ state: 'frozen', ySplit: 5 }];
+      fitColumns(summarySheet);
+
+      const gabaritoRows = itensFechamentoSelecionadosLista.filter((item) => item.fonte === 'gabarito');
+      const gabaritoSheet = workbook.addWorksheet('Gabaritos Concluídos e Parciais');
+      const gabaritoHeaders = [
+        'Situação Contábil', 'Status Atual', 'Data Conclusão', 'Referência', 'Dispositivo',
+        'Aplicação / Conjunto', 'Modelo Máquina', 'Códigos Contábeis', 'Qtd', 'Horas Projeto',
+        'Horas Cadastro', 'Horas Montagem', 'Horas Totais', 'Custo Mat. Prima',
+        'Custo Mão de Obra', 'Valor Total',
+      ];
+      const gabaritoDetailRows = gabaritoRows.map((item) => [
+        item.situacaoContabil, item.statusAtual, item.dataConclusao ? converterDataExcel(item.dataConclusao) as Date : '-',
+        item.referencia, item.titulo, item.aplicacao, item.modeloMaquina, item.codigoContabil, item.qtd,
+        item.horasProjeto, item.horasCadastro, item.horasMontagem, item.horasTotal, item.custoMaterial,
+        item.custoMaoObra, item.valorTotal,
+      ]);
+      const gabaritoFills = gabaritoRows.map((item) => item.situacaoContabil === 'Concluído' ? 'FFECFDF5' : 'FFFFFBEB');
+      addTable(gabaritoSheet, 1, gabaritoHeaders, gabaritoDetailRows, [9, 16], [10, 11, 12, 13], [14, 15, 16], [3], gabaritoFills);
+
+      const alteracaoRows = itensFechamentoSelecionadosLista.filter((item) => item.fonte === 'alteracao');
+      const alteracaoSheet = workbook.addWorksheet('Alterações e Melhorias');
+      addTable(alteracaoSheet, 1, [
+        'Situação', 'Data Conclusão', 'Ref. Gabarito', 'Revisão', 'Classificação',
+        'Códigos Contábeis', 'Motivo / Escopo', 'Horas', 'Custo Mat. Prima', 'Custo Total',
+      ], alteracaoRows.map((item) => [
+        item.situacaoContabil, item.dataConclusao ? converterDataExcel(item.dataConclusao) as Date : '-',
+        item.referencia, item.revisao, item.classificacao, item.codigoContabil, item.motivo,
+        item.horasTotal, item.custoMaterial, item.valorTotal,
+      ]), [8, 10], [8], [9, 10], [2]);
+
+      const infraestruturaRows = itensFechamentoSelecionadosLista.filter((item) => item.fonte === 'infraestrutura');
+      const infraestruturaSheet = workbook.addWorksheet('Projetos Infraestrutura');
+      addTable(infraestruturaSheet, 1, [
+        'Situação Contábil', 'Status Atual', 'Data Conclusão', 'Referência', 'Título',
+        'Horas Projeto', 'Horas Cadastro', 'Horas Montagem', 'Horas Totais', 'Custo Material',
+        'Custo Mão de Obra', 'Valor Imobilizado',
+      ], infraestruturaRows.map((item) => [
+        item.situacaoContabil, item.statusAtual, item.dataConclusao ? converterDataExcel(item.dataConclusao) as Date : '-',
+        item.referencia, item.titulo, item.horasProjeto, item.horasCadastro, item.horasMontagem,
+        item.horasTotal, item.custoMaterial, item.custoMaoObra, item.valorTotal,
+      ]), [6, 12], [6, 7, 8, 9], [10, 11, 12], [3]);
+
+      [gabaritoSheet, alteracaoSheet, infraestruturaSheet].forEach(fitColumns);
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Fechamento_Contabil_${chaveCompetencia}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      toast.success('Fechamento contábil (.xlsx) gerado com sucesso.');
+    } catch (error) {
+      rastrearErro('Exportação do Fechamento Contábil (Excel)', error);
+    } finally {
+      setExportandoExcel(false);
+    }
+  };
+
+  const exportarExcel = async () => {
+    if (exportandoExcel) return;
+    if (filtroRel.fonteDados === 'fechamento') {
+      await exportarFechamentoExcel();
+      return;
+    }
     try {
       const dados = processarDadosRelatorio();
       if (dados.length === 0) {
@@ -1007,81 +1797,392 @@ export const Gabaritos = () => {
         return;
       }
 
-      let csvContent = "";
+      const temColunaSelecionada = filtroRel.fonteDados === 'gabaritos'
+        ? Object.values(colunasBase).some(Boolean)
+        : Object.values(colunasAlt).some(Boolean);
 
-      if (filtroRel.fonteDados === 'gabaritos') {
-        const headers = [];
-        if (colunasBase.referencia) headers.push("Referencia");
-        if (colunasBase.nome) headers.push("Dispositivo");
-        if (colunasBase.conjunto) headers.push("Aplicacao");
-        if (colunasBase.refConjunto) headers.push("Ref Aplicacao");
-        if (colunasBase.refMaquina) headers.push("Ref Maquina");
-        if (colunasBase.descMaquina) headers.push("Modelo Maquina");
-        if (colunasBase.tamanho) headers.push("Tamanho");
-        if (colunasBase.qtd) headers.push("Qtd");
-        if (colunasBase.horas) headers.push("Horas Exec");
-        if (colunasBase.custo) headers.push("Custo MP/Transf");
-        if (colunasBase.valor) headers.push("Valor Total");
-        if (colunasBase.status) headers.push("Status");
-        if (colunasBase.data) headers.push("Data Registro");
-
-        csvContent += headers.join(";") + "\n";
-
-        dados.forEach(g => {
-          const row = [];
-          if (colunasBase.referencia) row.push(g.referencia);
-          if (colunasBase.nome) row.push(`"${g.nome}"`);
-          if (colunasBase.conjunto) row.push(`"${g.conjunto}"`);
-          if (colunasBase.refConjunto) row.push(g.refConjunto);
-          if (colunasBase.refMaquina) row.push(`"${g.refMaquina || ''}"`);
-          if (colunasBase.descMaquina) row.push(`"${g.descMaquina || ''}"`);
-          if (colunasBase.tamanho) row.push(g.tamanho);
-          if (colunasBase.qtd) row.push(g.qtd);
-          if (colunasBase.horas) row.push(g.horasExecucao);
-          if (colunasBase.custo) row.push(g.custoTransformacao);
-          if (colunasBase.valor) row.push(g.valorTotal);
-          if (colunasBase.status) row.push(g.status);
-          if (colunasBase.data) row.push(g.data);
-          csvContent += row.join(";") + "\n";
-        });
-      } else {
-        const headers = [];
-        if (colunasAlt.gabarito) headers.push("Gabarito Base");
-        if (colunasAlt.nome) headers.push("Nome Gabarito");
-        if (colunasAlt.revisao) headers.push("Revisao");
-        if (colunasAlt.motivo) headers.push("Motivo/Descricao");
-        if (colunasAlt.status) headers.push("Status");
-        if (colunasAlt.data) headers.push("Data");
-
-        csvContent += headers.join(";") + "\n";
-
-        dados.forEach(alt => {
-          const row = [];
-          if (colunasAlt.gabarito) row.push(alt.gabaritoOriginal.referencia);
-          if (colunasAlt.nome) row.push(`"${alt.gabaritoOriginal.nome}"`);
-          if (colunasAlt.revisao) row.push(alt.revisao);
-          if (colunasAlt.motivo) row.push(`"${(alt.motivo || '').replace(/"/g, '""').replace(/\n/g, ' ')}"`);
-          if (colunasAlt.status) row.push(alt.status);
-          if (colunasAlt.data) row.push(alt.data);
-          csvContent += row.join(";") + "\n";
-        });
+      if (!temColunaSelecionada) {
+        toast.error('Selecione ao menos uma coluna para gerar o Excel.');
+        return;
       }
 
-      const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = `${tituloRelatorio || 'Relatorio'}.csv`;
+      setExportandoExcel(true);
+
+      const tituloBruto = (tituloRelatorio || '').trim() || (filtroRel.fonteDados === 'gabaritos' ? 'Inventário de Gabaritos' : 'Histórico de Manutenções');
+      const nomeAbaSeguro = tituloBruto.replace(/[\\/?*[\]:]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 31) || 'Relatório AGROSS';
+      const nomeArquivoSeguro = tituloBruto.replace(/[\\/:*?"<>|]/g, '_').trim() || 'Relatorio_AGROSS';
+
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'Sistema Engenharia de Processos - AGROSS';
+      workbook.created = new Date();
+
+      const worksheet = workbook.addWorksheet(nomeAbaSeguro, {
+        views: [{ state: 'frozen', ySplit: 1 }]
+      });
+
+      interface ColDef {
+        key: string;
+        header: string;
+        width: number;
+        align?: 'left' | 'center' | 'right';
+        numFmt?: string;
+      }
+
+      const cols: ColDef[] = [];
+      let incluirMiniatura = false;
+
+      if (filtroRel.fonteDados === 'gabaritos') {
+        incluirMiniatura = Boolean(colunasBase.miniatura);
+        if (colunasBase.miniatura) cols.push({ key: 'miniatura', header: 'Foto / Miniatura', width: 16, align: 'center' });
+        if (colunasBase.referencia) cols.push({ key: 'referencia', header: 'Referência', width: 16, align: 'center' });
+        if (colunasBase.nome) cols.push({ key: 'nome', header: 'Dispositivo', width: 32, align: 'left' });
+        if (colunasBase.conjunto) cols.push({ key: 'conjunto', header: 'Aplicação', width: 28, align: 'left' });
+        if (colunasBase.refConjunto) cols.push({ key: 'refConjunto', header: 'Ref. Aplicação', width: 18, align: 'center' });
+        if (colunasBase.modeloMaquina) cols.push({ key: 'modeloMaquina', header: 'Modelo Máquina', width: 24, align: 'left' });
+        if (colunasBase.codigoContabil) cols.push({ key: 'codigoContabil', header: 'Códigos Contábeis', width: 30, align: 'left' });
+        if (colunasBase.tamanho) cols.push({ key: 'tamanho', header: 'Tamanho', width: 12, align: 'center' });
+        if (colunasBase.qtd) cols.push({ key: 'qtd', header: 'Qtd', width: 10, align: 'center' });
+        if (colunasBase.horasProjeto) cols.push({ key: 'horasProjeto', header: 'Horas Projeto', width: 15, align: 'center', numFmt: '0.00"h"' });
+        if (colunasBase.horasCadastro) cols.push({ key: 'horasCadastro', header: 'Horas Cadastro', width: 15, align: 'center', numFmt: '0.00"h"' });
+        if (colunasBase.horasMontagem) cols.push({ key: 'horasMontagem', header: 'Horas Montagem', width: 15, align: 'center', numFmt: '0.00"h"' });
+        if (colunasBase.horasTotal) cols.push({ key: 'horasTotal', header: 'Horas Totais', width: 15, align: 'center', numFmt: '0.00"h"' });
+        if (colunasBase.custo) cols.push({ key: 'custo', header: 'Custo Mat. Prima', width: 19, align: 'right', numFmt: '"R$" #,##0.00' });
+        if (colunasBase.custoMaoObra) cols.push({ key: 'custoMaoObra', header: 'Custo Mão de Obra', width: 19, align: 'right', numFmt: '"R$" #,##0.00' });
+        if (colunasBase.valor) cols.push({ key: 'valor', header: 'Valor Final', width: 19, align: 'right', numFmt: '"R$" #,##0.00' });
+        if (colunasBase.status) cols.push({ key: 'status', header: 'Status', width: 16, align: 'center' });
+        if (colunasBase.dataCriacao) cols.push({ key: 'dataCriacao', header: 'Data Criação', width: 16, align: 'center', numFmt: 'dd/mm/yyyy' });
+        if (colunasBase.dataConclusao) cols.push({ key: 'dataConclusao', header: 'Data Conclusão', width: 16, align: 'center', numFmt: 'dd/mm/yyyy' });
+      } else {
+        if (colunasAlt.gabarito) cols.push({ key: 'gabarito', header: 'Gabarito / Ref.', width: 18, align: 'center' });
+        if (colunasAlt.modeloMaquina) cols.push({ key: 'modeloMaquina', header: 'Modelo Máquina', width: 24, align: 'left' });
+        if (colunasAlt.codigoContabil) cols.push({ key: 'codigoContabil', header: 'Códigos Contábeis', width: 30, align: 'left' });
+        if (colunasAlt.revisao) cols.push({ key: 'revisao', header: 'Revisão', width: 14, align: 'center' });
+        if (colunasAlt.classificacao) cols.push({ key: 'classificacao', header: 'Classificação', width: 18, align: 'center' });
+        if (colunasAlt.motivo) cols.push({ key: 'motivo', header: 'Motivo / Escopo', width: 42, align: 'left' });
+        if (colunasAlt.dataSolicitacao) cols.push({ key: 'dataSolicitacao', header: 'Data Solicitação', width: 16, align: 'center', numFmt: 'dd/mm/yyyy' });
+        if (colunasAlt.horas) cols.push({ key: 'horas', header: 'Horas', width: 14, align: 'center', numFmt: '0.00"h"' });
+        if (colunasAlt.custo) cols.push({ key: 'custo', header: 'Custo Mat. Prima', width: 19, align: 'right', numFmt: '"R$" #,##0.00' });
+        if (colunasAlt.custoTotal) cols.push({ key: 'custoTotal', header: 'Custo Total', width: 19, align: 'right', numFmt: '"R$" #,##0.00' });
+        if (colunasAlt.status) cols.push({ key: 'status', header: 'Status', width: 16, align: 'center' });
+        if (colunasAlt.dataConclusao) cols.push({ key: 'dataConclusao', header: 'Data Conclusão', width: 16, align: 'center', numFmt: 'dd/mm/yyyy' });
+      }
+
+      worksheet.columns = cols.map((c) => ({
+        header: c.header,
+        key: c.key,
+        width: c.width,
+      }));
+
+      // Estilização do cabeçalho (fundo escuro #1e293b, texto branco em negrito, centralizado e AutoFilter)
+      const headerRow = worksheet.getRow(1);
+      headerRow.height = 30;
+      headerRow.eachCell((cell) => {
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FF1E293B' },
+        };
+        cell.font = {
+          name: 'Segoe UI',
+          size: 10.5,
+          bold: true,
+          color: { argb: 'FFFFFFFF' },
+        };
+        cell.alignment = {
+          horizontal: 'center',
+          vertical: 'middle',
+          wrapText: true,
+        };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FF1E293B' } },
+          left: { style: 'thin', color: { argb: 'FF334155' } },
+          bottom: { style: 'medium', color: { argb: 'FF2563EB' } },
+          right: { style: 'thin', color: { argb: 'FF334155' } },
+        };
+      });
+
+      worksheet.autoFilter = {
+        from: { row: 1, column: 1 },
+        to: { row: 1, column: cols.length },
+      };
+
+      const miniaturaColIndex = cols.findIndex((c) => c.key === 'miniatura');
+      const cacheImagens = new Map<string, number | null>();
+
+      for (let idx = 0; idx < dados.length; idx++) {
+        const item = dados[idx];
+        const rowValues: Record<string, any> = {};
+        let urlFotoItem = '';
+
+        if (filtroRel.fonteDados === 'gabaritos') {
+          urlFotoItem = item.miniatura_disp || item.miniatura_conj || '';
+          if (colunasBase.miniatura) rowValues.miniatura = '';
+          if (colunasBase.referencia) rowValues.referencia = item.referencia || '-';
+          if (colunasBase.nome) rowValues.nome = item.nome || '-';
+          if (colunasBase.conjunto) rowValues.conjunto = item.conjunto || '-';
+          if (colunasBase.refConjunto) rowValues.refConjunto = item.refConjunto || '-';
+          if (colunasBase.modeloMaquina) rowValues.modeloMaquina = item.modeloMaquina || '-';
+          if (colunasBase.codigoContabil) rowValues.codigoContabil = parseCodigosContabeis(item.codigoContabil).join(', ') || '-';
+          if (colunasBase.tamanho) rowValues.tamanho = item.tamanho || '-';
+          if (colunasBase.qtd) rowValues.qtd = Number(item.qtd) || 0;
+          if (colunasBase.horasProjeto) rowValues.horasProjeto = Number(item.horasProjeto) || 0;
+          if (colunasBase.horasCadastro) rowValues.horasCadastro = Number(item.horasCadastro) || 0;
+          if (colunasBase.horasMontagem) rowValues.horasMontagem = Number(item.horasMontagem) || 0;
+          if (colunasBase.horasTotal) rowValues.horasTotal = Number(item.horasTotal) || 0;
+          if (colunasBase.custo) rowValues.custo = Number(item.custoTransformacao) || 0;
+          if (colunasBase.custoMaoObra) rowValues.custoMaoObra = Number(item.custoExecucao) || 0;
+          if (colunasBase.valor) rowValues.valor = Number(item.valorTotal) || 0;
+          if (colunasBase.status) rowValues.status = item.status || '-';
+          if (colunasBase.dataCriacao) rowValues.dataCriacao = converterDataExcel(item.data);
+          if (colunasBase.dataConclusao) rowValues.dataConclusao = converterDataExcel(item.dataConclusao);
+        } else {
+          const gabOrig = item.gabaritoOriginal || {};
+          if (colunasAlt.gabarito) rowValues.gabarito = gabOrig.referencia || '-';
+          if (colunasAlt.modeloMaquina) rowValues.modeloMaquina = gabOrig.modeloMaquina || '-';
+          if (colunasAlt.codigoContabil) rowValues.codigoContabil = parseCodigosContabeis(gabOrig.codigoContabil).join(', ') || '-';
+          if (colunasAlt.revisao) rowValues.revisao = item.revisao || '-';
+          if (colunasAlt.classificacao) rowValues.classificacao = item.tipo_classificacao || '-';
+          if (colunasAlt.motivo) rowValues.motivo = (item.motivo || '-').replace(/\r?\n/g, ' ');
+          if (colunasAlt.dataSolicitacao) rowValues.dataSolicitacao = converterDataExcel(item.data);
+          if (colunasAlt.horas) rowValues.horas = Number(item.horas) || 0;
+          if (colunasAlt.custo) rowValues.custo = Number(item.mp_custo_transformacao) || 0;
+          if (colunasAlt.custoTotal) rowValues.custoTotal = Number(item.custo_total_alteracao) || 0;
+          if (colunasAlt.status) rowValues.status = item.status || '-';
+          if (colunasAlt.dataConclusao) rowValues.dataConclusao = converterDataExcel(item.data_conclusao);
+        }
+
+        const excelRow = worksheet.addRow(rowValues);
+        const alturaCodigos = Math.ceil(String(rowValues.codigoContabil || '').length / 34) * 15;
+        excelRow.height = Math.max(incluirMiniatura ? 68 : 24, alturaCodigos);
+
+        const isEven = idx % 2 === 1;
+        cols.forEach((colDef, colIdx) => {
+          const cell = excelRow.getCell(colIdx + 1);
+          cell.alignment = {
+            horizontal: colDef.align || 'left',
+            vertical: 'middle',
+            wrapText: colDef.key === 'nome' || colDef.key === 'conjunto' || colDef.key === 'motivo' || colDef.key === 'codigoContabil',
+          };
+          cell.font = {
+            name: 'Segoe UI',
+            size: 10,
+            bold: colDef.key === 'referencia' || colDef.key === 'gabarito' || colDef.key === 'valor',
+            color: { argb: 'FF0F172A' },
+          };
+          if (colDef.numFmt) {
+            cell.numFmt = colDef.numFmt;
+          }
+          if (isEven) {
+            cell.fill = {
+              type: 'pattern',
+              pattern: 'solid',
+              fgColor: { argb: 'FFF8FAFC' },
+            };
+          }
+          cell.border = {
+            top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+            right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+          };
+        });
+
+        if (incluirMiniatura && miniaturaColIndex >= 0) {
+          const fotoCell = excelRow.getCell(miniaturaColIndex + 1);
+          let imageId: number | null = null;
+
+          if (urlFotoItem) {
+            if (cacheImagens.has(urlFotoItem)) {
+              imageId = cacheImagens.get(urlFotoItem) ?? null;
+            } else {
+              const loaded = await carregarImagemParaExcel(urlFotoItem);
+              if (loaded) {
+                imageId = workbook.addImage({
+                  buffer: loaded.buffer as any,
+                  extension: loaded.extension,
+                });
+              }
+              cacheImagens.set(urlFotoItem, imageId);
+            }
+          }
+
+          if (imageId !== null) {
+            const zeroBasedRowIndex = excelRow.number - 1;
+            worksheet.addImage(imageId, {
+              tl: { col: miniaturaColIndex + 0.11, row: zeroBasedRowIndex + 0.14 },
+              ext: { width: 90, height: 60 },
+              editAs: 'oneCell',
+            } as any);
+          } else {
+            fotoCell.value = 'Sem foto';
+            fotoCell.font = {
+              name: 'Segoe UI',
+              size: 9,
+              italic: true,
+              color: { argb: 'FF94A3B8' },
+            };
+          }
+        }
+      }
+
+      const bufferOut = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([bufferOut], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${nomeArquivoSeguro}.xlsx`;
+      document.body.appendChild(link);
       link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+
+      toast.success('Planilha Excel (.xlsx) gerada com sucesso!');
     } catch (error) {
-      rastrearErro('Exportação de Relatório (CSV)', error);
+      rastrearErro('Exportação de Relatório (Excel)', error);
+    } finally {
+      setExportandoExcel(false);
     }
   };
 
+  const exportarFechamentoPDF = () => {
+    if (escopoFechamento.infraestrutura && carregandoProjetosRelatorio) {
+      toast.error('Aguarde o carregamento dos projetos de infraestrutura antes de exportar.');
+      return;
+    }
+    if (escopoFechamento.infraestrutura && erroProjetosRelatorio) {
+      toast.error('Não é possível fechar com Projetos de Infraestrutura sem carregar os dados.');
+      return;
+    }
+    if (itensFechamentoSelecionadosLista.length === 0) {
+      toast.error('Selecione ao menos um item para gerar o fechamento.');
+      return;
+    }
+
+    const moedaPdf = (value: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value || 0);
+    const horasPdf = (value: number) => `${(value || 0).toFixed(2)}h`;
+    const texto = (value: unknown) => escaparHtml(String(value ?? '-'));
+    const tabelaPdf = (titulo: string, headers: string[], rows: string[][]) => `
+      <section>
+        <h2>${texto(titulo)}</h2>
+        <table>
+          <thead><tr>${headers.map((header) => `<th>${texto(header)}</th>`).join('')}</tr></thead>
+          <tbody>
+            ${rows.length ? rows.map((row) => `<tr>${row.map((cell) => `<td>${texto(cell)}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${headers.length}" class="empty">Nenhum item nesta categoria.</td></tr>`}
+          </tbody>
+        </table>
+      </section>
+    `;
+    const competenciaLabel = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' })
+      .format(new Date(competenciaAno, competenciaMes - 1, 1));
+    const kpis = [
+      ['Concluídos', String(resumoFechamento.concluidos)],
+      ['Parciais', String(resumoFechamento.parciais)],
+      ['Horas Projeto', horasPdf(resumoFechamento.horasProjeto)],
+      ['Horas Cadastro', horasPdf(resumoFechamento.horasCadastro)],
+      ['Horas Montagem', horasPdf(resumoFechamento.horasMontagem)],
+      ['Total R$', moedaPdf(resumoFechamento.valorTotal)],
+    ];
+    const gabaritos = itensFechamentoSelecionadosLista.filter((item) => item.fonte === 'gabarito');
+    const alteracoes = itensFechamentoSelecionadosLista.filter((item) => item.fonte === 'alteracao');
+    const infraestrutura = itensFechamentoSelecionadosLista.filter((item) => item.fonte === 'infraestrutura');
+    const html = `
+      <!doctype html>
+      <html><head><meta charset="utf-8"><title>Fechamento Contábil - ${texto(competenciaLabel)}</title>
+        <style>
+          @page { size: landscape; margin: 10mm; }
+          body { font-family: Arial, sans-serif; color: #0f172a; font-size: 9px; }
+          h1 { margin: 0 0 4px; color: #1e3a5f; font-size: 20px; }
+          .meta { margin: 0 0 14px; color: #64748b; font-size: 10px; }
+          .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; margin: 12px 0 18px; }
+          .kpi { padding: 9px; border: 1px solid #dbeafe; border-radius: 7px; background: #eff6ff; }
+          .kpi label { display: block; color: #64748b; font-size: 8px; text-transform: uppercase; }
+          .kpi strong { display: block; margin-top: 3px; color: #1e3a5f; font-size: 13px; }
+          section { margin-top: 18px; page-break-inside: avoid; }
+          h2 { margin: 0 0 7px; color: #1e3a5f; font-size: 13px; }
+          table { width: 100%; border-collapse: collapse; table-layout: auto; font-size: 8px; }
+          th, td { padding: 5px 4px; border: 1px solid #cbd5e1; vertical-align: top; }
+          th { background: #1e3a5f; color: white; text-align: left; }
+          tr:nth-child(even) td { background: #f8fafc; }
+          .empty { color: #64748b; text-align: center; }
+          @media print { section { page-break-inside: avoid; } }
+        </style>
+      </head><body>
+        <h1>Fechamento Contábil - ${texto(competenciaLabel)}</h1>
+        <p class="meta">Competência: ${texto(competenciaLabel)} · Emitido em ${new Date().toLocaleDateString('pt-BR')}</p>
+        <div class="kpis">${kpis.map(([label, value]) => `<div class="kpi"><label>${texto(label)}</label><strong>${texto(value)}</strong></div>`).join('')}</div>
+        ${tabelaPdf('Gabaritos (Concluídos e Parciais)', [
+          'Situação Contábil', 'Status Atual', 'Data Conclusão', 'Referência', 'Dispositivo',
+          'Aplicação / Conjunto', 'Códigos Contábeis', 'Qtd', 'Horas Projeto', 'Horas Cadastro',
+          'Horas Montagem', 'Horas Totais', 'Custo Mat. Prima', 'Custo Mão de Obra', 'Valor Total',
+        ], gabaritos.map((item) => [
+          item.situacaoContabil, item.statusAtual, item.dataConclusao ? formatarDataRelatorioBR(item.dataConclusao) : '-',
+          item.referencia, item.titulo, item.aplicacao, item.codigoContabil, String(item.qtd),
+          horasPdf(item.horasProjeto), horasPdf(item.horasCadastro), horasPdf(item.horasMontagem),
+          horasPdf(item.horasTotal), moedaPdf(item.custoMaterial), moedaPdf(item.custoMaoObra), moedaPdf(item.valorTotal),
+        ]))}
+        ${tabelaPdf('Alterações e Melhorias', [
+          'Situação Contábil', 'Data Conclusão', 'Ref. Gabarito', 'Revisão', 'Classificação',
+          'Códigos Contábeis', 'Motivo / Escopo', 'Horas', 'Custo Mat. Prima', 'Custo Total',
+        ], alteracoes.map((item) => [
+          item.situacaoContabil, item.dataConclusao ? formatarDataRelatorioBR(item.dataConclusao) : '-',
+          item.referencia, item.revisao, item.classificacao, item.codigoContabil, item.motivo,
+          horasPdf(item.horasTotal), moedaPdf(item.custoMaterial), moedaPdf(item.valorTotal),
+        ]))}
+        ${tabelaPdf('Projetos Infraestrutura', [
+          'Situação Contábil', 'Status Atual', 'Data Conclusão', 'Referência', 'Título',
+          'Horas Projeto', 'Horas Cadastro', 'Horas Montagem', 'Horas Totais',
+          'Custo Material', 'Custo Mão de Obra', 'Valor Imobilizado',
+        ], infraestrutura.map((item) => [
+          item.situacaoContabil, item.statusAtual, item.dataConclusao ? formatarDataRelatorioBR(item.dataConclusao) : '-',
+          item.referencia, item.titulo, horasPdf(item.horasProjeto), horasPdf(item.horasCadastro),
+          horasPdf(item.horasMontagem), horasPdf(item.horasTotal), moedaPdf(item.custoMaterial),
+          moedaPdf(item.custoMaoObra), moedaPdf(item.valorTotal),
+        ]))}
+      </body></html>
+    `;
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'absolute';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+    const documentFrame = iframe.contentWindow?.document;
+    if (!documentFrame) {
+      document.body.removeChild(iframe);
+      toast.error('Não foi possível preparar a impressão do fechamento contábil.');
+      return;
+    }
+    iframe.onload = () => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+      }, 3000);
+    };
+    documentFrame.open();
+    documentFrame.write(html);
+    documentFrame.close();
+  };
+
   const exportarPDF = () => {
+    if (filtroRel.fonteDados === 'fechamento') {
+      exportarFechamentoPDF();
+      return;
+    }
     try {
       const dados = processarDadosRelatorio();
       if (dados.length === 0) {
         toast.error('Nenhum dado encontrado com os filtros selecionados.', { icon: '🔍' });
+        return;
+      }
+
+      const temColunaSelecionada = filtroRel.fonteDados === 'gabaritos'
+        ? Object.values(colunasBase).some(Boolean)
+        : Object.values(colunasAlt).some(Boolean);
+      if (!temColunaSelecionada) {
+        toast.error('Selecione ao menos uma coluna para gerar o PDF.');
         return;
       }
 
@@ -1089,57 +2190,92 @@ export const Gabaritos = () => {
 
       let cabecalhoHtml = '<tr>';
       let linhasHtml = '';
+      const colunasAtivas = filtroRel.fonteDados === 'gabaritos' ? colunasBase : colunasAlt;
+      const quantidadeColunas = Object.values(colunasAtivas).filter(Boolean).length;
+      const orientacaoPdf = quantidadeColunas > 8 ? 'landscape' : 'portrait';
+      const celula = (valor: unknown, alinhamento = '') =>
+        `<td${alinhamento ? ` style="text-align:${alinhamento};"` : ''}>${escaparHtml(String(valor ?? '-'))}</td>`;
+      const cabecalho = (ativo: boolean, texto: string, alinhamento = '') => {
+        if (ativo) cabecalhoHtml += `<th${alinhamento ? ` style="text-align:${alinhamento};"` : ''}>${texto}</th>`;
+      };
 
       if (filtroRel.fonteDados === 'gabaritos') {
-        if (colunasBase.referencia) cabecalhoHtml += '<th>Referência</th>';
-        if (colunasBase.nome) cabecalhoHtml += '<th>Dispositivo</th>';
-        if (colunasBase.conjunto) cabecalhoHtml += '<th>Aplicação</th>';
-        if (colunasBase.refConjunto) cabecalhoHtml += '<th>Ref Aplicação</th>';
-        if (colunasBase.refMaquina) cabecalhoHtml += '<th>Ref. Máquina</th>';
-        if (colunasBase.descMaquina) cabecalhoHtml += '<th>Máquina/Modelo</th>';
-        if (colunasBase.tamanho) cabecalhoHtml += '<th style="text-align:center;">Tam.</th>';
-        if (colunasBase.qtd) cabecalhoHtml += '<th style="text-align:center;">Qtd</th>';
-        if (colunasBase.horas) cabecalhoHtml += '<th style="text-align:center;">Horas</th>';
-        if (colunasBase.custo) cabecalhoHtml += '<th>Custo MP</th>';
-        if (colunasBase.valor) cabecalhoHtml += '<th>Valor Total</th>';
-        if (colunasBase.status) cabecalhoHtml += '<th style="text-align:center;">Status</th>';
-        if (colunasBase.data) cabecalhoHtml += '<th style="text-align:center;">Data</th>';
+        cabecalho(colunasBase.miniatura, 'Foto / Miniatura', 'center');
+        cabecalho(colunasBase.referencia, 'Referência');
+        cabecalho(colunasBase.nome, 'Dispositivo');
+        cabecalho(colunasBase.conjunto, 'Aplicação');
+        cabecalho(colunasBase.refConjunto, 'Ref. Aplicação');
+        cabecalho(colunasBase.modeloMaquina, 'Modelo Máquina');
+        cabecalho(colunasBase.codigoContabil, 'Códigos Contábeis');
+        cabecalho(colunasBase.tamanho, 'Tamanho', 'center');
+        cabecalho(colunasBase.qtd, 'Quantidades', 'center');
+        cabecalho(colunasBase.horasProjeto, 'Horas Projeto', 'center');
+        cabecalho(colunasBase.horasCadastro, 'Horas Cadastro', 'center');
+        cabecalho(colunasBase.horasMontagem, 'Horas Montagem', 'center');
+        cabecalho(colunasBase.horasTotal, 'Horas Totais', 'center');
+        cabecalho(colunasBase.custo, 'Custo Mat. Prima', 'right');
+        cabecalho(colunasBase.custoMaoObra, 'Custo Mão de Obra', 'right');
+        cabecalho(colunasBase.valor, 'Valor Final', 'right');
+        cabecalho(colunasBase.status, 'Status', 'center');
+        cabecalho(colunasBase.dataCriacao, 'Data Criação', 'center');
+        cabecalho(colunasBase.dataConclusao, 'Data Conclusão', 'center');
 
         linhasHtml = dados.map(g => {
           let row = '<tr>';
-          if (colunasBase.referencia) row += `<td><strong>${g.referencia}</strong></td>`;
-          if (colunasBase.nome) row += `<td>${g.nome}</td>`;
-          if (colunasBase.conjunto) row += `<td>${g.conjunto}</td>`;
-          if (colunasBase.refConjunto) row += `<td>${g.refConjunto || '-'}</td>`;
-          if (colunasBase.refMaquina) row += `<td>${g.refMaquina || '-'}</td>`;
-          if (colunasBase.descMaquina) row += `<td>${g.descMaquina || '-'}</td>`;
-          if (colunasBase.tamanho) row += `<td style="text-align:center;">${g.tamanho}</td>`;
-          if (colunasBase.qtd) row += `<td style="text-align:center;">${g.qtd}</td>`;
-          if (colunasBase.horas) row += `<td style="text-align:center;">${g.horasExecucao}h</td>`;
-          if (colunasBase.custo) row += `<td>R$ ${Number(g.custoTransformacao).toFixed(2)}</td>`;
-          if (colunasBase.valor) row += `<td>R$ ${Number(g.valorTotal).toFixed(2)}</td>`;
-          if (colunasBase.status) row += `<td style="text-align:center;"><span class="badge-status">${g.status}</span></td>`;
-          if (colunasBase.data) row += `<td style="text-align:center;">${g.data}</td>`;
+          if (colunasBase.miniatura) {
+            const foto = g.miniatura_disp || g.miniatura_conj;
+            row += `<td style="text-align:center;">${foto ? `<img src="${escaparHtml(foto)}" alt="" style="max-width:64px;max-height:44px;object-fit:contain;">` : '-'}</td>`;
+          }
+          if (colunasBase.referencia) row += celula(g.referencia);
+          if (colunasBase.nome) row += celula(g.nome);
+          if (colunasBase.conjunto) row += celula(g.conjunto);
+          if (colunasBase.refConjunto) row += celula(g.refConjunto);
+          if (colunasBase.modeloMaquina) row += celula(g.modeloMaquina);
+          if (colunasBase.codigoContabil) row += celula(parseCodigosContabeis(g.codigoContabil).join(', '));
+          if (colunasBase.tamanho) row += celula(g.tamanho, 'center');
+          if (colunasBase.qtd) row += celula(g.qtd, 'center');
+          if (colunasBase.horasProjeto) row += celula(`${Number(g.horasProjeto) || 0}h`, 'center');
+          if (colunasBase.horasCadastro) row += celula(`${Number(g.horasCadastro) || 0}h`, 'center');
+          if (colunasBase.horasMontagem) row += celula(`${Number(g.horasMontagem) || 0}h`, 'center');
+          if (colunasBase.horasTotal) row += celula(`${Number(g.horasTotal) || 0}h`, 'center');
+          if (colunasBase.custo) row += celula(`R$ ${(Number(g.custoTransformacao) || 0).toFixed(2)}`, 'right');
+          if (colunasBase.custoMaoObra) row += celula(`R$ ${(Number(g.custoExecucao) || 0).toFixed(2)}`, 'right');
+          if (colunasBase.valor) row += celula(`R$ ${(Number(g.valorTotal) || 0).toFixed(2)}`, 'right');
+          if (colunasBase.status) row += `<td style="text-align:center;"><span class="badge-status">${escaparHtml(g.status || '-')}</span></td>`;
+          if (colunasBase.dataCriacao) row += celula(formatarDataRelatorioBR(g.data));
+          if (colunasBase.dataConclusao) row += celula(formatarDataRelatorioBR(g.dataConclusao));
           row += '</tr>';
           return row;
         }).join('');
 
       } else {
-        if (colunasAlt.gabarito) cabecalhoHtml += '<th>Gabarito Base</th>';
-        if (colunasAlt.nome) cabecalhoHtml += '<th>Nome Gabarito</th>';
-        if (colunasAlt.revisao) cabecalhoHtml += '<th style="text-align:center;">Revisão</th>';
-        if (colunasAlt.data) cabecalhoHtml += '<th style="text-align:center;">Data</th>';
-        if (colunasAlt.status) cabecalhoHtml += '<th style="text-align:center;">Status</th>';
-        if (colunasAlt.motivo) cabecalhoHtml += '<th>Motivo / Descrição</th>';
+        cabecalho(colunasAlt.gabarito, 'Gabarito / Ref.');
+        cabecalho(colunasAlt.modeloMaquina, 'Modelo Máquina');
+        cabecalho(colunasAlt.codigoContabil, 'Códigos Contábeis');
+        cabecalho(colunasAlt.revisao, 'Revisão', 'center');
+        cabecalho(colunasAlt.classificacao, 'Classificação');
+        cabecalho(colunasAlt.motivo, 'Motivo / Escopo');
+        cabecalho(colunasAlt.dataSolicitacao, 'Data Solicitação', 'center');
+        cabecalho(colunasAlt.horas, 'Horas', 'center');
+        cabecalho(colunasAlt.custo, 'Custo Mat. Prima', 'right');
+        cabecalho(colunasAlt.custoTotal, 'Custo Total', 'right');
+        cabecalho(colunasAlt.status, 'Status', 'center');
+        cabecalho(colunasAlt.dataConclusao, 'Data Conclusão', 'center');
 
         linhasHtml = dados.map(alt => {
           let row = '<tr>';
-          if (colunasAlt.gabarito) row += `<td><strong>${alt.gabaritoOriginal.referencia}</strong></td>`;
-          if (colunasAlt.nome) row += `<td>${alt.gabaritoOriginal.nome}</td>`;
-          if (colunasAlt.revisao) row += `<td style="text-align:center;">${alt.revisao}</td>`;
-          if (colunasAlt.data) row += `<td style="text-align:center;">${alt.data}</td>`;
-          if (colunasAlt.status) row += `<td style="text-align:center;"><span class="badge-status">${alt.status}</span></td>`;
-          if (colunasAlt.motivo) row += `<td style="max-width:350px;">${alt.motivo}</td>`;
+          if (colunasAlt.gabarito) row += celula(alt.gabaritoOriginal?.referencia);
+          if (colunasAlt.modeloMaquina) row += celula(alt.gabaritoOriginal?.modeloMaquina);
+          if (colunasAlt.codigoContabil) row += celula(parseCodigosContabeis(alt.gabaritoOriginal?.codigoContabil).join(', '));
+          if (colunasAlt.revisao) row += celula(alt.revisao, 'center');
+          if (colunasAlt.classificacao) row += celula(alt.tipo_classificacao);
+          if (colunasAlt.motivo) row += celula(alt.motivo);
+          if (colunasAlt.dataSolicitacao) row += celula(formatarDataRelatorioBR(alt.data), 'center');
+          if (colunasAlt.horas) row += celula(`${Number(alt.horas) || 0}h`, 'center');
+          if (colunasAlt.custo) row += celula(`R$ ${(Number(alt.mp_custo_transformacao) || 0).toFixed(2)}`, 'right');
+          if (colunasAlt.custoTotal) row += celula(`R$ ${(Number(alt.custo_total_alteracao) || 0).toFixed(2)}`, 'right');
+          if (colunasAlt.status) row += `<td style="text-align:center;"><span class="badge-status">${escaparHtml(alt.status || '-')}</span></td>`;
+          if (colunasAlt.dataConclusao) row += celula(formatarDataRelatorioBR(alt.data_conclusao), 'center');
           row += '</tr>';
           return row;
         }).join('');
@@ -1151,12 +2287,12 @@ export const Gabaritos = () => {
         <head>
             <title>${titulo}</title>
             <style>
-                @page { size: landscape; margin: 10mm; }
+                @page { size: ${orientacaoPdf}; margin: 10mm; }
                 body { font-family: 'Segoe UI', Arial, sans-serif; color: #1e293b; padding: 20px; font-size: 11px; }
                 .header { border-bottom: 3px solid #3b82f6; padding-bottom: 15px; margin-bottom: 25px; }
                 h1 { color: #0f172a; margin: 0 0 5px 0; font-size: 26px; text-transform: uppercase; letter-spacing: 1px; }
                 .meta { color: #64748b; font-size: 12px; margin: 0; }
-                table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 11px; }
+                table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: ${quantidadeColunas > 12 ? '8px' : '11px'}; table-layout: auto; }
                 th, td { border-bottom: 1px solid #e2e8f0; padding: 10px 8px; text-align: left; vertical-align: middle; }
                 th { background-color: #f1f5f9; color: #334155; font-weight: bold; text-transform: uppercase; letter-spacing: 0.5px; border-bottom: 2px solid #cbd5e1; }
                 tr:nth-child(even) { background-color: #f8fafc; }
@@ -1204,8 +2340,30 @@ export const Gabaritos = () => {
     }
   };
 
+  const adicionarCodigosContabeis = (valores: string[]) => {
+    const novosCodigos = parseCodigosContabeis(valores);
+    if (novosCodigos.length > 0) {
+      setFormData((current: any) => ({
+        ...current,
+        codigoContabil: parseCodigosContabeis([
+          ...parseCodigosContabeis(current.codigoContabil),
+          ...novosCodigos,
+        ]),
+      }));
+    }
+    setCodigoContabilDraft('');
+  };
+
   const handleSalvarAcao = async () => {
+    const salvandoNovaAlteracaoAgora = modalAcao === 'nova_alteracao_global';
+    if (salvandoNovaAlteracaoAgora && salvandoNovaAlteracao) return;
+    if (salvandoNovaAlteracaoAgora) setSalvandoNovaAlteracao(true);
+
     try {
+      const codigosContabeis = parseCodigosContabeis([
+        ...parseCodigosContabeis(formData.codigoContabil),
+        codigoContabilDraft,
+      ]).join(', ');
       let urlDisp = formData.miniatura_disp || null;
       if (formData.fileDisp) {
         const uploadData = new FormData();
@@ -1230,24 +2388,18 @@ export const Gabaritos = () => {
 
       let url = 'http://localhost:3000/api/gabaritos';
       let method = 'POST';
-      const horasNumber = parseDecimalSeguro(formData.horasExecucao);
       const transformacaoNumber = parseDecimalSeguro(formData.custoTransformacao);
-      const execucaoCalculada = 60 * 1.4 * horasNumber;
-      const totalCalculado = transformacaoNumber + execucaoCalculada;
 
       let body: any = {
         nome: formData.nome || '',
         referencia: formData.referencia || '',
         conjunto: formData.conjunto || '',
         ref_conjunto: formData.refConjunto || '',
-        ref_maquina: formData.refMaquina || '',
-        desc_maquina: formData.descMaquina || '',
+        modelo_maquina: formData.modeloMaquina || '',
+        codigo_contabil: codigosContabeis || null,
         tamanho: formData.tamanho || 'M',
         qtd: Number(formData.qtd) || 1,
-        horas: horasNumber,
         mp_custo_transformacao: transformacaoNumber,
-        media_projeto_execucao: execucaoCalculada,
-        valor_total: totalCalculado,
         miniatura_disp: urlDisp,
         miniatura_conj: urlConj
       };
@@ -1262,7 +2414,12 @@ export const Gabaritos = () => {
         }
         url += `/${formData.gabarito_id}/alteracao`;
         method = 'PUT';
-        body = { motivo: formData.motivo, horas: formData.horasAlteracao, mp_custo_transformacao: formData.mpCustoAlteracao, tipo_classificacao: formData.tipo_classificacao };
+        body = {
+          motivo: formData.motivo,
+          horas: totalHorasRascunho,
+          mp_custo_transformacao: formData.mpCustoAlteracao,
+          tipo_classificacao: formData.tipo_classificacao,
+        };
       } else if (itemSelecionado) {
 
         if (modalAcao === 'status') {
@@ -1308,6 +2465,49 @@ export const Gabaritos = () => {
         throw new Error(`Erro HTTP ${response.status}: Falha de comunicação com o backend.`);
       }
 
+      if (modalAcao === 'nova_alteracao_global' && retornarAoHistoricoAlteracoes) {
+        const resultadoAlteracao = await response.json();
+        const gabaritosAtualizados = await carregarGabaritos();
+        const gabaritoAtualizado = gabaritosAtualizados?.find((gabarito) =>
+          String(gabarito.id) === String(formData.gabarito_id)
+        );
+
+        if (gabaritoAtualizado) {
+          setItemSelecionado(gabaritoAtualizado);
+        } else if (itemSelecionado) {
+          const novaAlteracao: AlteracaoItem = {
+            id: resultadoAlteracao.id,
+            gabarito_id: formData.gabarito_id,
+            revisao: resultadoAlteracao.revisao || revisaoSugeridaNovaAlteracao || 'Rev 01',
+            motivo: formData.motivo || '',
+            data: new Date().toISOString().slice(0, 10).split('-').reverse().join('/'),
+            status: formData.tipo_classificacao === 'Manutenção' ? 'Iniciado' : 'Projeto',
+            horas: Number(resultadoAlteracao.horas ?? totalHorasRascunho),
+            mp_custo_transformacao: parseDecimalSeguro(formData.mpCustoAlteracao),
+            custo_total_alteracao: Number(resultadoAlteracao.custo_total_alteracao)
+              || parseDecimalSeguro(formData.mpCustoAlteracao) + totalHorasRascunho * 60 * 1.4,
+            tipo_classificacao: formData.tipo_classificacao || 'Melhoria',
+          };
+          const itemComAlteracao = {
+            ...itemSelecionado,
+            listaAlteracoes: [novaAlteracao, ...(itemSelecionado.listaAlteracoes || [])],
+          };
+          setItemSelecionado(itemComAlteracao);
+          setGabaritos((current) => current.map((gabarito) =>
+            String(gabarito.id) === String(itemComAlteracao.id) ? itemComAlteracao : gabarito
+          ));
+        }
+
+        setRetornarAoHistoricoAlteracoes(false);
+        setGabaritoAlteracaoBloqueado(false);
+        setHorasRascunho({ Projeto: 0, Cadastro: 0, Montagem: 0 });
+        setFormDataAlteracaoRascunho(null);
+        setModoRascunhoHoras(false);
+        setModalAcao('historico_alteracoes');
+        toast.success(`Alteração ${resultadoAlteracao.revisao || revisaoSugeridaNovaAlteracao} registrada.`);
+        return;
+      }
+
       carregarGabaritos();
 
       if (modalAcao === 'status' && formData.isContextoAlteracao && alteracaoSelecionada) {
@@ -1333,20 +2533,30 @@ export const Gabaritos = () => {
       } else if (modalAcao === 'excluir_alteracao' || modalAcao === 'excluir_gabarito') {
         setModalAcao(null);
       } else {
+        if (modalAcao === 'nova_alteracao_global') {
+          setHorasRascunho({ Projeto: 0, Cadastro: 0, Montagem: 0 });
+          setFormDataAlteracaoRascunho(null);
+          setModoRascunhoHoras(false);
+          setGabaritoAlteracaoBloqueado(false);
+        }
         setModalAcao(null);
       }
 
     } catch (error) {
       rastrearErro(`Gravação no Banco (Modal: ${modalAcao})`, error);
+    } finally {
+      if (salvandoNovaAlteracaoAgora) setSalvandoNovaAlteracao(false);
     }
   };
 
   const calculoEmTempoReal = () => {
-    const h = parseDecimalSeguro(formData.horasExecucao);
+    const h = modalAcao === 'editar' && itemSelecionado
+      ? Number(itemSelecionado.horasTotal ?? (Number(itemSelecionado.horasProjeto || 0) + Number(itemSelecionado.horasCadastro || 0) + Number(itemSelecionado.horasMontagem || 0)))
+      : 0;
     const transf = parseDecimalSeguro(formData.custoTransformacao);
     const custoExec = 60 * 1.4 * h;
     const total = transf + custoExec;
-    return { custoExec, total };
+    return { horas: h, custoExec, total };
   };
 
   const formValoresMatematicos = calculoEmTempoReal();
@@ -1416,25 +2626,26 @@ export const Gabaritos = () => {
     );
   };
 
-  let minHeightModal = 'auto';
-  if (modalAcao === 'novo' || modalAcao === 'editar') minHeightModal = '550px';
-
-  // Lógica de Overflow para modais curtos e longos
-  const isShortModal = modalAcao === 'status' || modalAcao === 'nova_alteracao_global' || modalAcao === 'excluir_alteracao' || modalAcao === 'excluir_gabarito' || modalAcao === 'painel' || modalAcao === 'painel_alteracao' || modalAcao === 'editar_alteracao' || modalAcao === 'detalhes' || modalAcao === 'detalhes_alteracao';
-  const isHoursModal = modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_execucao';
+  const isHoursModal = modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_montagem';
+  const isReportBuilder = modalAcao === 'relatorios';
 
   // Lógica para alternar todos os dados nas colunas
   const handleToggleAllColumns = (e: React.ChangeEvent<HTMLInputElement>) => {
     const isChecked = e.target.checked;
     if (filtroRel.fonteDados === 'gabaritos') {
       setColunasBase({
+        miniatura: isChecked,
         referencia: isChecked, nome: isChecked, conjunto: isChecked, refConjunto: isChecked,
-        refMaquina: isChecked, descMaquina: isChecked, tamanho: isChecked, qtd: isChecked,
-        horas: isChecked, custo: isChecked, valor: isChecked, status: isChecked, data: isChecked
+        modeloMaquina: isChecked, codigoContabil: isChecked, tamanho: isChecked, qtd: isChecked,
+        horasProjeto: isChecked, horasCadastro: isChecked, horasMontagem: isChecked, horasTotal: isChecked,
+        custo: isChecked, custoMaoObra: isChecked, valor: isChecked, status: isChecked,
+        dataCriacao: isChecked, dataConclusao: isChecked
       });
     } else {
       setColunasAlt({
-        gabarito: isChecked, nome: isChecked, revisao: isChecked, motivo: isChecked, status: isChecked, data: isChecked
+        gabarito: isChecked, revisao: isChecked, classificacao: isChecked, motivo: isChecked,
+        dataSolicitacao: isChecked, horas: isChecked, custo: isChecked, custoTotal: isChecked,
+        status: isChecked, dataConclusao: isChecked, modeloMaquina: isChecked, codigoContabil: isChecked
       });
     }
   };
@@ -1442,6 +2653,44 @@ export const Gabaritos = () => {
   const isAllColumnsSelected = filtroRel.fonteDados === 'gabaritos'
     ? Object.values(colunasBase).every(Boolean)
     : Object.values(colunasAlt).every(Boolean);
+  const opcoesColunasBase: { key: keyof typeof colunasBase; label: string }[] = [
+    { key: 'miniatura', label: 'Foto / Miniatura' },
+    { key: 'referencia', label: 'Referência' },
+    { key: 'nome', label: 'Dispositivo' },
+    { key: 'conjunto', label: 'Aplicação' },
+    { key: 'refConjunto', label: 'Ref. Aplicação' },
+    { key: 'modeloMaquina', label: 'Modelo Máquina' },
+    { key: 'codigoContabil', label: 'Códigos Contábeis' },
+    { key: 'tamanho', label: 'Tamanho' },
+    { key: 'qtd', label: 'Quantidades' },
+    { key: 'horasProjeto', label: 'Horas Projeto' },
+    { key: 'horasCadastro', label: 'Horas Cadastro' },
+    { key: 'horasMontagem', label: 'Horas Montagem' },
+    { key: 'horasTotal', label: 'Horas Totais' },
+    { key: 'custo', label: 'Custo Mat. Prima' },
+    { key: 'custoMaoObra', label: 'Custo Mão de Obra' },
+    { key: 'valor', label: 'Valor Final' },
+    { key: 'status', label: 'Status' },
+    { key: 'dataCriacao', label: 'Data Criação' },
+    { key: 'dataConclusao', label: 'Data Conclusão' },
+  ];
+  const opcoesColunasAlt: { key: keyof typeof colunasAlt; label: string }[] = [
+    { key: 'gabarito', label: 'Gabarito / Ref.' },
+    { key: 'modeloMaquina', label: 'Modelo Máquina' },
+    { key: 'codigoContabil', label: 'Códigos Contábeis' },
+    { key: 'revisao', label: 'Revisão' },
+    { key: 'classificacao', label: 'Classificação' },
+    { key: 'motivo', label: 'Motivo / Escopo' },
+    { key: 'dataSolicitacao', label: 'Data Solicitação' },
+    { key: 'horas', label: 'Horas' },
+    { key: 'custo', label: 'Custo Mat. Prima' },
+    { key: 'custoTotal', label: 'Custo Total' },
+    { key: 'status', label: 'Status' },
+    { key: 'dataConclusao', label: 'Data Conclusão' },
+  ];
+  const statusDisponiveisRelatorio = filtroRel.fonteDados === 'gabaritos'
+    ? ['Projeto', 'Fabricação', 'Tryout', 'Concluído']
+    : ['Projeto', 'Iniciado', 'Fabricação', 'Tryout', 'Concluído'];
 
   if (carregando) {
     return <div className="p-5 text-center fw-bold text-muted">Carregando inventário...</div>;
@@ -1452,10 +2701,52 @@ export const Gabaritos = () => {
   const currentStatusAlt = alteracaoSelecionada?.status || (isManutencao ? 'Iniciado' : 'Projeto');
   let currentIndexAlt = stepsAlt.indexOf(currentStatusAlt);
   if (currentIndexAlt === -1) currentIndexAlt = 0;
+  const gabaritoNovaAlteracao = gabaritos.find((gabarito) => String(gabarito.id) === String(formData.gabarito_id))
+    || (itemSelecionado && String(itemSelecionado.id) === String(formData.gabarito_id) ? itemSelecionado : null);
+  const ehManutencaoNovaAlteracao = formData.tipo_classificacao === 'Manutenção';
+  const quantidadeAlteracoesDaClassificacao = (gabaritoNovaAlteracao?.listaAlteracoes || []).filter((alteracao) =>
+    ehManutencaoNovaAlteracao
+      ? alteracao.tipo_classificacao === 'Manutenção'
+      : alteracao.tipo_classificacao === 'Melhoria' || !alteracao.tipo_classificacao
+  ).length;
+  const revisaoSugeridaNovaAlteracao = gabaritoNovaAlteracao
+    ? `${ehManutencaoNovaAlteracao ? 'Mnt' : 'Rev'} ${String(quantidadeAlteracoesDaClassificacao + 1).padStart(2, '0')}`
+    : '';
 
   return (
     <>
       <style>{`
+        .gabaritos-sort-trigger {
+          transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+        .gabaritos-sort-trigger:not(.is-active):hover {
+          background: #f8fafc !important;
+          border-color: #cbd5e1 !important;
+        }
+        .gabaritos-sort-option {
+          width: 100%;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 8px 10px;
+          border: 0;
+          border-radius: 8px;
+          background: transparent;
+          color: #334155;
+          font-size: 13px;
+          text-align: left;
+          cursor: pointer;
+          transition: background-color 0.12s ease, color 0.12s ease;
+        }
+        .gabaritos-sort-option:not(.is-selected):hover {
+          background: #f1f5f9;
+        }
+        .gabaritos-sort-option.is-selected {
+          background: #eff6ff;
+          color: #1d4ed8;
+          font-weight: 600;
+        }
+
         .modal-wrapper-card, .unified-management-modal, .card-body {
           overscroll-behavior: contain;
         }
@@ -1748,6 +3039,12 @@ export const Gabaritos = () => {
           gap: '12px',
           boxSizing: 'border-box',
         }}
+        onContextMenu={(event) => showContextMenu(event, [
+          { sectionTitle: 'Inventário de Gabaritos' },
+          { label: '+ Novo Gabarito', icon: <i className="bi bi-plus-lg" />, onClick: () => abrirModalAcao('novo') },
+          { label: 'Nova Alteração', icon: <i className="bi bi-tools" />, onClick: () => abrirModalAcao('nova_alteracao_global') },
+          { label: 'Emitir Relatório', icon: <i className="bi bi-printer" />, onClick: () => abrirModalAcao('relatorios') },
+        ])}
       >
 
         <div
@@ -1797,49 +3094,150 @@ export const Gabaritos = () => {
             flexShrink: 0,
           }}
         >
-          <div className="position-relative">
-            <i className="bi bi-search position-absolute" style={{ top: '50%', left: '14px', transform: 'translateY(-50%)', color: '#475569' }}></i>
-            <input
-              type="text"
-              className="form-control hc-search-input shadow-none rounded-3"
-              placeholder="Pesquisar por referência, dispositivo, aplicação, máquina ou status..."
-              style={{
-                paddingLeft: '42px',
-                paddingRight: termoBusca ? '105px' : '16px',
-                paddingTop: '8px',
-                paddingBottom: '8px',
-                fontSize: '0.92rem',
-              }}
-              value={termoBusca}
-              onChange={(e) => setTermoBusca(e.target.value)}
-            />
-            {termoBusca && (
-              <button
-                type="button"
-                className="hc-search-clear"
-                onClick={() => setTermoBusca('')}
-                title="Limpar pesquisa"
-              >
-                <i className="bi bi-x-lg"></i>
-                <span>Limpar</span>
-              </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div className="position-relative" style={{ flex: 1, minWidth: 0 }}>
+              <i className="bi bi-search position-absolute" style={{ top: '50%', left: '14px', transform: 'translateY(-50%)', color: '#475569' }}></i>
+              <input
+                type="text"
+                className="form-control hc-search-input shadow-none rounded-3"
+                placeholder="Pesquisar por referência, dispositivo, aplicação, máquina ou status..."
+                style={{
+                  height: '38px',
+                  boxSizing: 'border-box',
+                  paddingLeft: '42px',
+                  paddingRight: termoBusca ? '105px' : '16px',
+                  paddingTop: '0',
+                  paddingBottom: '0',
+                  fontSize: '0.92rem',
+                }}
+                value={termoBusca}
+                onChange={(e) => setTermoBusca(e.target.value)}
+              />
+              {termoBusca && (
+                <button
+                  type="button"
+                  className="hc-search-clear"
+                  onClick={() => setTermoBusca('')}
+                  title="Limpar pesquisa"
+                >
+                  <i className="bi bi-x-lg"></i>
+                  <span>Limpar</span>
+                </button>
+              )}
+            </div>
+            {abaAtiva === 'base' && (
+              <>
+                <button
+                  ref={sortButtonRef}
+                  type="button"
+                  className={`gabaritos-sort-trigger${ordemSequencia !== 'default' ? ' is-active' : ''}`}
+                  aria-haspopup="menu"
+                  aria-expanded={sortMenuOpen}
+                  onClick={() => {
+                    if (!sortMenuOpen) setSortMenuPosition(null);
+                    setSortMenuOpen(!sortMenuOpen);
+                  }}
+                  onContextMenu={(event) => event.stopPropagation()}
+                  style={{
+                    height: '38px',
+                    padding: '0 12px',
+                    borderRadius: '10px',
+                    background: ordemSequencia !== 'default' ? '#eff6ff' : '#ffffff',
+                    border: `1px solid ${ordemSequencia !== 'default' ? '#bfdbfe' : '#e2e8f0'}`,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    fontSize: '13px',
+                    color: ordemSequencia !== 'default' ? '#1d4ed8' : '#334155',
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  <i className="bi bi-arrow-down-up" style={{ color: '#64748b' }} aria-hidden="true"></i>
+                  <span style={{ color: '#64748b', fontWeight: 500 }}>Ordenar:</span>
+                  <strong style={{ color: ordemSequencia !== 'default' ? '#1d4ed8' : '#0f172a', fontWeight: 600 }}>
+                    {ordemSequencia === 'asc' ? 'Crescente' : ordemSequencia === 'desc' ? 'Decrescente' : 'Padrão'}
+                  </strong>
+                  <i
+                    className="bi bi-chevron-down"
+                    style={{
+                      color: '#64748b',
+                      transition: 'transform 0.18s ease',
+                      transform: sortMenuOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                    }}
+                    aria-hidden="true"
+                  ></i>
+                </button>
+                {sortMenuOpen && createPortal(
+                  <div
+                    ref={sortMenuRef}
+                    role="menu"
+                    onContextMenu={(event) => event.stopPropagation()}
+                    style={{
+                      position: 'fixed',
+                      top: sortMenuPosition?.top ?? 0,
+                      right: sortMenuPosition?.right ?? 12,
+                      zIndex: 9999,
+                      minWidth: '210px',
+                      padding: '6px',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '12px',
+                      background: '#ffffff',
+                      boxShadow: '0 10px 25px rgba(15, 23, 42, 0.12)',
+                      visibility: sortMenuPosition ? 'visible' : 'hidden',
+                    }}
+                  >
+                    {([
+                      { value: 'default', label: 'Padrão' },
+                      { value: 'asc', label: 'Crescente' },
+                      { value: 'desc', label: 'Decrescente' },
+                    ] as const).map(option => {
+                      const isSelected = ordemSequencia === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          className={`gabaritos-sort-option${isSelected ? ' is-selected' : ''}`}
+                          onClick={() => {
+                            setOrdemSequencia(option.value);
+                            setSortMenuOpen(false);
+                          }}
+                        >
+                          <span>{option.label}</span>
+                          {isSelected && <span aria-hidden="true">✓</span>}
+                        </button>
+                      );
+                    })}
+                  </div>,
+                  document.body,
+                )}
+              </>
             )}
           </div>
           <div
             style={{
               display: 'flex',
-              flexWrap: 'wrap',
+              flexWrap: 'nowrap',
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: '8px',
               paddingTop: '10px',
               borderTop: '1px solid #cbd5e1',
+              minWidth: 0,
+              overflowX: 'auto',
+              overflowY: 'hidden',
             }}
           >
-            <div className="d-flex flex-wrap align-items-center gap-2">
+            <div className="d-flex align-items-center gap-2 flex-shrink-0" style={{ flexWrap: 'nowrap' }}>
               <SlidingTabs
                 value={abaAtiva}
-                onChange={setAbaAtiva}
+                onChange={(value) => {
+                  setAbaAtiva(value);
+                  setSortMenuOpen(false);
+                }}
                 options={opcoesAbaPrincipal}
               />
               <SlidingTabs
@@ -1848,8 +3246,8 @@ export const Gabaritos = () => {
                 options={abaAtiva === 'base' ? opcoesFiltroStatusBase : opcoesFiltroStatusAlt}
               />
             </div>
-            <div className="d-flex align-items-center gap-3 ms-auto">
-              {(termoBusca || (abaAtiva === 'base' ? statusFiltro !== 'Todos' : statusFiltroAlt !== 'Todos')) && (
+            <div className="d-flex flex-nowrap align-items-center gap-3 ms-auto" style={{ flexShrink: 0 }}>
+              {(termoBusca || ordemSequencia !== 'default' || (abaAtiva === 'base' ? statusFiltro !== 'Todos' : statusFiltroAlt !== 'Todos')) && (
                 <button
                   type="button"
                   className="btn btn-sm p-0 border-0 bg-transparent fw-bold"
@@ -1858,12 +3256,13 @@ export const Gabaritos = () => {
                     setTermoBusca('');
                     setStatusFiltro('Todos');
                     setStatusFiltroAlt('Todos');
+                    setOrdemSequencia('default');
                   }}
                 >
                   <i className="bi bi-arrow-counterclockwise me-1"></i>Limpar filtros
                 </button>
               )}
-              <div className="small fw-bold tabular-nums" style={{ color: '#334155' }}>
+              <div className="small fw-bold tabular-nums text-nowrap" style={{ color: '#334155' }}>
                 {abaAtiva === 'base' ? gabaritosFiltrados.length : todasAlteracoes.length} registro(s) encontrado(s)
               </div>
             </div>
@@ -1937,7 +3336,7 @@ export const Gabaritos = () => {
                 gabaritosFiltrados.map((item) => {
                   const hexColor = getStatusColorHex(item.status);
                   const totalInvestido = (item.custo_base_total || 0) + (item.custo_alteracoes_total || 0);
-                  const totalHorasItem = (item.horasProjeto || 0) + (item.horasCadastro || 0) + (item.horasExecucao || 0);
+                  const totalHorasItem = Number(item.horasTotal ?? ((item.horasProjeto || 0) + (item.horasCadastro || 0) + (item.horasMontagem || 0)));
 
                   return (
                     <div
@@ -1945,6 +3344,7 @@ export const Gabaritos = () => {
                       className="rounded-4 hc-row-card flex-shrink-0"
                       style={{ '--status-color': hexColor, cursor: 'pointer' } as React.CSSProperties}
                       onClick={(e) => abrirModalAcao('painel', item, e)}
+                      onContextMenu={(event) => abrirMenuGabarito(event, item)}
                     >
                       <div className="hc-grid-gabaritos">
                         {/* Foto */}
@@ -2015,6 +3415,26 @@ export const Gabaritos = () => {
                           <span className="text-truncate tabular-nums" style={{ fontSize: '0.76rem', color: '#475569', fontWeight: 600 }}>
                             {item.refConjunto ? `Ref: ${item.refConjunto}` : 'Sem ref. conjunto'}
                           </span>
+                          {parseCodigosContabeis(item.codigoContabil).length > 0 && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
+                              {parseCodigosContabeis(item.codigoContabil).map(codigo => (
+                                <span
+                                  key={codigo}
+                                  style={{
+                                    padding: '1px 6px',
+                                    borderRadius: '6px',
+                                    background: '#eff6ff',
+                                    border: '1px solid #bfdbfe',
+                                    color: '#1d4ed8',
+                                    fontSize: '10px',
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  {codigo}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
                         {/* Investimento & Horas */}
@@ -2302,14 +3722,20 @@ export const Gabaritos = () => {
 
         <ModalWrapper
           isOpen={Boolean(modalAcao)}
-          onClose={() => setModalAcao(null)}
-          className={`card border-0 shadow-lg d-flex flex-column overflow-hidden ${isHoursModal ? 'app-hours-modal-dialog' : ''} ${modalAcao === 'painel' ? 'unified-management-modal' : ''}`}
+          onClose={fecharModalAcao}
+          className={`card border-0 shadow-lg d-flex flex-column overflow-hidden ${isHoursModal ? 'app-hours-modal-dialog' : ''} ${modalAcao === 'painel' ? 'unified-management-modal' : ''} ${modalAcao === 'nova_alteracao_global' ? 'alt-modal-dialog' : ''}`}
           style={{
-            width: '100%',
-            maxWidth: (modalAcao === 'status' || modalAcao === 'nova_alteracao_global' || modalAcao === 'editar_alteracao') ? '800px' : isHoursModal ? '940px' : (modalAcao === 'detalhes' || modalAcao === 'detalhes_alteracao' || modalAcao === 'novo' || modalAcao === 'editar' || modalAcao === 'painel' || modalAcao === 'painel_alteracao' || modalAcao === 'historico_alteracoes' || modalAcao === 'relatorios') ? '1100px' : '500px',
+            width: modalAcao === 'relatorios'
+              ? 'min(95vw, 1140px)'
+              : `min(94vw, ${modalAcao === 'nova_alteracao_global' ? '1060px' : modalAcao === 'painel_alteracao' ? '960px' : (modalAcao === 'status' || modalAcao === 'editar_alteracao') ? '800px' : isHoursModal ? '940px' : (modalAcao === 'detalhes' || modalAcao === 'detalhes_alteracao' || modalAcao === 'novo' || modalAcao === 'editar' || modalAcao === 'painel' || modalAcao === 'historico_alteracoes') ? '1100px' : '500px'})`,
+            maxWidth: modalAcao === 'relatorios' ? '1140px' : modalAcao === 'nova_alteracao_global' ? '1060px' : modalAcao === 'painel_alteracao' ? '960px' : (modalAcao === 'status' || modalAcao === 'editar_alteracao') ? '800px' : isHoursModal ? '940px' : (modalAcao === 'detalhes' || modalAcao === 'detalhes_alteracao' || modalAcao === 'novo' || modalAcao === 'editar' || modalAcao === 'painel' || modalAcao === 'historico_alteracoes') ? '1100px' : '500px',
+            maxHeight: 'calc(100dvh - 32px)',
+            height: modalAcao === 'relatorios' ? 'min(90dvh, 720px)' : undefined,
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
             borderRadius: isHoursModal ? '20px' : '16px',
             animation: 'slideDownControl 0.2s ease-out',
-            maxHeight: isHoursModal ? '90vh' : '90vh'
           }}
         >
           {modalAcao && (
@@ -2317,8 +3743,10 @@ export const Gabaritos = () => {
               <div
                 className={
                   modalAcao === 'painel'
-                    ? 'bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0 rounded-t-2xl'
-                    : 'card-header bg-white py-3 px-4 px-md-5 border-bottom d-flex justify-content-between align-items-center flex-shrink-0'
+                    ? 'app-modal-header bg-white border-b border-slate-200/80 flex items-center justify-between shrink-0 rounded-t-2xl'
+                    : modalAcao === 'relatorios'
+                      ? 'app-modal-header card-header report-builder-modal-header'
+                    : 'app-modal-header card-header bg-white py-3 px-4 px-md-5 border-bottom d-flex justify-content-between align-items-center flex-shrink-0'
                 }
                 style={
                   modalAcao === 'painel'
@@ -2328,13 +3756,33 @@ export const Gabaritos = () => {
                         borderBottom: '1px solid #e2e8f0',
                         borderTopLeftRadius: '16px',
                         borderTopRightRadius: '16px',
+                        flexShrink: 0,
                       }
-                    : { borderTopLeftRadius: isHoursModal ? '20px' : '16px', borderTopRightRadius: isHoursModal ? '20px' : '16px' }
+                    : modalAcao === 'relatorios'
+                      ? {
+                          padding: '12px 20px',
+                          backgroundColor: '#ffffff',
+                          borderBottom: '1px solid #e2e8f0',
+                          borderTopLeftRadius: '16px',
+                          borderTopRightRadius: '16px',
+                          flexShrink: 0,
+                        }
+                    : {
+                        borderTopLeftRadius: isHoursModal ? '20px' : '16px',
+                        borderTopRightRadius: isHoursModal ? '20px' : '16px',
+                        flexShrink: 0,
+                      }
                 }
               >
                 <div className="d-flex align-items-center flex-grow-1 min-w-0 me-3">
                   {isSubModal && (
-                    <button className="btn btn-light rounded-circle me-3 d-flex align-items-center justify-content-center text-secondary border-0 hover-bg-light flex-shrink-0" onClick={handleVoltar} style={{ width: '36px', height: '36px' }} title="Voltar para tela anterior">
+                    <button
+                      type="button"
+                      className={`btn btn-light rounded-circle me-3 d-flex align-items-center justify-content-center text-secondary border-0 hover-bg-light flex-shrink-0${isHoursModal ? ' horas-modal-header-action' : ''}${modalAcao === 'detalhes' ? ' gabarito-cost-header-btn' : ''}`}
+                      onClick={handleVoltar}
+                      style={{ width: '36px', height: '36px' }}
+                      title="Voltar para tela anterior"
+                    >
                       <i className="bi bi-arrow-left fs-5"></i>
                     </button>
                   )}
@@ -2456,41 +3904,33 @@ export const Gabaritos = () => {
                       </div>
                     </div>
                   ) : modalAcao === 'painel_alteracao' && itemSelecionado && alteracaoSelecionada ? (
-                    <div className="d-flex align-items-center gap-3 min-w-0 flex-grow-1">
-                      <div className="rounded-3 bg-warning bg-opacity-10 text-warning border border-warning border-opacity-20 d-flex align-items-center justify-content-center flex-shrink-0 shadow-sm" style={{ width: '48px', height: '48px' }}>
-                        <i className="bi bi-tools fs-4"></i>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
+                      <div style={{ width: '40px', height: '40px', borderRadius: '10px', background: '#fefce8', border: '1px solid #fde68a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#ca8a04', flexShrink: 0 }}>
+                        <i className="bi bi-tools" style={{ fontSize: '1.05rem' }}></i>
                       </div>
-                      <div className="min-w-0 flex-grow-1">
-                        <div className="d-flex align-items-center gap-2 flex-wrap mb-1">
-                          <h5 className="fw-bolder text-dark mb-0 fs-5" style={{ letterSpacing: '-0.02em' }}>Gestão da Alteração</h5>
-                          <span className="badge rounded-pill px-2.5 py-1 shadow-sm ms-2" style={{ backgroundColor: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', fontSize: '0.75rem', fontWeight: 700 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                          <h5 style={{ margin: 0, color: '#0f172a', fontSize: '1.12rem', fontWeight: 800, letterSpacing: '-0.02em' }}>Gestão da Alteração</h5>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', padding: '3px 9px', borderRadius: '999px', background: '#fffbeb', border: '1px solid #fde68a', color: '#b45309', fontSize: '11px', fontWeight: 700 }}>
                             {alteracaoSelecionada.revisao}
                           </span>
-                          <span
-                            className="badge rounded-pill px-2.5 py-1 shadow-sm text-white ms-1"
-                            style={{
-                              backgroundColor: getStatusColorHex(alteracaoSelecionada.status),
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              letterSpacing: '0.04em'
-                            }}
-                          >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', padding: '3px 9px', borderRadius: '999px', background: '#eff6ff', border: '1px solid #bfdbfe', color: '#1d4ed8', fontSize: '11px', fontWeight: 700 }}>
                             {alteracaoSelecionada.status || 'Iniciado'}
                           </span>
                         </div>
-                        <div className="d-flex align-items-center gap-2 mt-1 flex-wrap" style={{ fontSize: '0.875rem', color: '#64748b' }}>
-                          <span
-                            className="fw-bold text-dark bg-light px-2.5 py-0.5 rounded-3 border d-inline-flex align-items-center gap-2 cursor-pointer hover-border-primary transition-all shadow-xs"
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', color: '#64748b', fontSize: '12px' }}>
+                          <button
+                            type="button"
                             title="Clique para copiar referência"
                             onClick={() => copiarReferencia(itemSelecionado.referencia)}
-                            style={{ fontSize: '0.78rem', cursor: 'pointer', letterSpacing: '0.02em' }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: 0, border: 0, background: 'transparent', color: '#475569', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}
                           >
-                            <i className="bi bi-upc text-warning"></i>
+                            <i className="bi bi-upc" style={{ color: '#ca8a04' }}></i>
                             <span>{itemSelecionado.referencia}</span>
-                            <i className="bi bi-copy text-muted ms-1" style={{ fontSize: '0.70rem' }}></i>
-                          </span>
-                          <span className="text-secondary opacity-40">·</span>
-                          <span className="fw-medium text-secondary text-truncate" style={{ maxWidth: '420px', fontSize: '0.875rem' }}>
+                            <i className="bi bi-copy" style={{ color: '#94a3b8', fontSize: '10px' }}></i>
+                          </button>
+                          <span style={{ color: '#cbd5e1' }}>·</span>
+                          <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {alteracaoSelecionada.motivo || itemSelecionado.nome}
                           </span>
                         </div>
@@ -2522,166 +3962,475 @@ export const Gabaritos = () => {
                         </div>
                       </div>
                     </div>
+                  ) : modalAcao === 'relatorios' ? (
+                    <div className="report-builder-header-content">
+                      <div className="report-builder-header-icon">
+                        <i className="bi bi-file-earmark-bar-graph" aria-hidden="true"></i>
+                      </div>
+                      <div>
+                        <h5>Construtor de Relatórios Customizados</h5>
+                        <p>Monte seu relatório dinamicamente escolhendo filtros e colunas.</p>
+                      </div>
+                    </div>
+                  ) : modalAcao === 'detalhes' && itemSelecionado ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          width: '40px',
+                          height: '40px',
+                          borderRadius: '10px',
+                          background: '#f0fdf4',
+                          border: '1px solid #bbf7d0',
+                          color: '#15803d',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                        }}
+                      >
+                        <i className="bi bi-bar-chart-steps" style={{ fontSize: '1.1rem', lineHeight: 1 }}></i>
+                      </div>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <h5 className="mb-0 fw-bold text-truncate" style={{ color: '#0f172a', fontSize: '1.12rem', letterSpacing: '-0.015em' }}>
+                          Detalhamento e Relatório de Custos Base
+                        </h5>
+                        <div className="text-truncate" style={{ color: '#64748b', fontSize: '0.82rem', fontWeight: 500, marginTop: '2px' }}>
+                          {itemSelecionado.referencia?.trim() ? `${itemSelecionado.referencia.trim()} · ` : ''}{itemSelecionado.nome || 'Dispositivo sem nome cadastrado'}
+                        </div>
+                      </div>
+                    </div>
                   ) : (
                     <div>
                       <h5 className="fw-bold text-dark mb-0 d-flex align-items-center" style={{ fontSize: '1.25rem' }}>
                         {modalAcao === 'nova_alteracao_global' && <><i className="bi bi-tools me-2 text-warning"></i> Registrar Nova Alteração Geral</>}
                         {modalAcao === 'historico_alteracoes' && <><i className="bi bi-clock-history me-2 text-warning"></i> Histórico de Alterações e Melhorias</>}
                         {modalAcao === 'status' && <><i className="bi bi-check2-circle me-2 text-success"></i> Atualizar Etapa {formData.isContextoAlteracao ? 'da Alteração' : 'do Projeto'}</>}
-                        {modalAcao === 'detalhes' && <><i className="bi bi-bar-chart-steps me-2 text-info"></i> Detalhamento e Relatório de Custos Base</>}
                         {modalAcao === 'detalhes_alteracao' && <><i className="bi bi-bar-chart-steps me-2 text-info"></i> Detalhamento e Relatório de Custos da Solicitação</>}
                         {modalAcao === 'editar_alteracao' && <><i className="bi bi-pencil-square me-2 text-primary"></i> Editar Solicitação</>}
                         {modalAcao === 'excluir_alteracao' && <><i className="bi bi-trash-fill me-2 text-danger"></i> Excluir Solicitação</>}
                         {modalAcao === 'excluir_gabarito' && <><i className="bi bi-trash-fill me-2 text-danger"></i> Excluir Gabarito Base</>}
-                        {modalAcao === 'relatorios' && <><i className="bi bi-file-earmark-bar-graph me-2 text-primary"></i> Construtor de Relatórios Customizados</>}
                         {modalAcao === 'horas_projeto' && <><i className="bi bi-rulers me-2 text-primary"></i> Apontamento de Horas (Projeto)</>}
                         {modalAcao === 'horas_cadastro' && <><i className="bi bi-keyboard me-2 text-secondary"></i> Apontamento de Horas (Cadastro)</>}
-                        {modalAcao === 'horas_execucao' && <><i className="bi bi-fire me-2 text-danger"></i> Apontamento de Horas (Montagem)</>}
+                        {modalAcao === 'horas_montagem' && <><i className="bi bi-fire me-2 text-danger"></i> Apontamento de Horas (Montagem)</>}
                       </h5>
                       {(modalAcao === 'editar_alteracao' || modalAcao === 'excluir_alteracao') && <div className="text-muted mt-1">{itemSelecionado?.referencia} - {alteracaoSelecionada?.revisao}</div>}
-                      {modalAcao !== 'relatorios' && modalAcao !== 'nova_alteracao_global' && modalAcao !== 'editar_alteracao' && modalAcao !== 'excluir_alteracao' && modalAcao !== 'excluir_gabarito' && <div className="text-muted mt-1">{itemSelecionado?.referencia} - {itemSelecionado?.nome}</div>}
+                      {modalAcao !== 'nova_alteracao_global' && modalAcao !== 'editar_alteracao' && modalAcao !== 'excluir_alteracao' && modalAcao !== 'excluir_gabarito' && <div className="text-muted mt-1">{modoRascunhoHoras && isHoursModal ? 'Rascunho da nova alteração' : `${itemSelecionado?.referencia || ''} - ${itemSelecionado?.nome || ''}`}</div>}
                       {modalAcao === 'nova_alteracao_global' && <div className="text-muted mt-1">Vincule uma alteração a um gabarito existente.</div>}
-                      {modalAcao === 'relatorios' && <div className="text-muted mt-1">Monte seu relatório dinamicamente escolhendo filtros e colunas.</div>}
                     </div>
                   )}
                 </div>
-                <button className="btn-close flex-shrink-0" onClick={() => setModalAcao(null)} style={{ cursor: 'pointer' }} aria-label="Fechar modal"></button>
+                <button type="button" className={`btn-close flex-shrink-0${modalAcao === 'nova_alteracao_global' ? ' alt-modal-close' : ''}${isHoursModal ? ' horas-modal-header-action' : ''}${modalAcao === 'detalhes' ? ' gabarito-cost-close-btn' : ''}`} onClick={fecharModalAcao} style={{ cursor: 'pointer' }} aria-label="Fechar modal"></button>
               </div>
 
               <div
                 className={
                   modalAcao === 'painel'
-                    ? ''
+                    ? 'app-modal-body app-modal-scroll um-panel-body'
                     : (modalAcao === 'novo' || modalAcao === 'editar')
-                      ? 'p-4 p-md-5 overflow-y-auto custom-scrollbar'
-                      : `card-body ${isHoursModal ? 'app-hours-modal-body p-3 p-md-4' : 'p-3'} bg-light ${(isHoursModal || isShortModal) ? '' : 'custom-scrollbar'}`
+                      ? 'app-modal-body app-modal-scroll p-4 p-md-5 overflow-y-auto custom-scrollbar'
+                      : `app-modal-body app-modal-scroll card-body ${modalAcao === 'nova_alteracao_global' ? 'gabarito-alteracao-modal-body' : isHoursModal ? 'app-hours-modal-body p-3 p-md-4' : 'p-3'} ${isReportBuilder ? 'accounting-report-body' : ''} bg-light custom-scrollbar`
                 }
                 style={{
                   position: 'relative',
                   zIndex: 20,
-                  padding: modalAcao === 'painel' ? '16px 20px' : undefined,
-                  backgroundColor: (modalAcao === 'painel' || modalAcao === 'novo' || modalAcao === 'editar') ? '#f8fafc' : undefined,
-                  overflowY: modalAcao === 'painel' ? 'visible' : (isHoursModal ? 'hidden' : (isShortModal ? 'visible' : 'auto')),
-                  flex: isHoursModal ? '1 1 auto' : undefined,
-                  minHeight: isHoursModal ? 0 : minHeightModal,
-                  maxHeight: modalAcao === 'painel' ? 'none' : 'calc(90vh - 126px)'
+                  padding: isReportBuilder ? '14px 20px' : modalAcao === 'painel' ? '16px 20px' : modalAcao === 'detalhes' ? '18px 20px' : modalAcao === 'nova_alteracao_global' ? '20px 24px' : modalAcao === 'painel_alteracao' ? '16px' : undefined,
+                  backgroundColor: (modalAcao === 'painel' || modalAcao === 'novo' || modalAcao === 'editar' || modalAcao === 'detalhes') ? '#f8fafc' : undefined,
+                  flex: '1 1 auto',
+                  minHeight: 0,
+                  display: isReportBuilder ? 'grid' : undefined,
+                  gridTemplateColumns: isReportBuilder ? '320px minmax(0, 1fr)' : undefined,
+                  gap: isReportBuilder ? '16px' : undefined,
+                  overflow: isReportBuilder ? 'hidden' : undefined,
+                  overflowY: modalAcao === 'nova_alteracao_global' || isReportBuilder ? 'hidden' : 'auto',
                 }}
               >
 
                 {/* 1. MODAL: RELATÓRIOS CONSTRUTOR ADAPTATIVO */}
                 {modalAcao === 'relatorios' && (
-                  <div className="row g-3 align-items-stretch justify-content-center">
+                  <div className="accounting-report-layout">
 
-                    <div className="col-md-4 d-flex flex-column gap-3">
+                    <div className="accounting-report-config">
                       <div>
-                        <h6 className="fw-bold text-secondary mb-2 text-uppercase" style={{ letterSpacing: '0.5px', fontSize: '0.80rem' }}>
-                          <i className="bi bi-funnel-fill me-2 text-primary"></i>1. Origem e Título
-                        </h6>
-                        <div className="bg-white p-3 rounded-4 shadow-sm border border-secondary border-opacity-25 d-flex flex-column gap-3">
+                        <div className="report-builder-card bg-white rounded-4 shadow-sm border d-flex flex-column">
+                          <div className="report-builder-section-heading">
+                            <span className="report-builder-section-icon"><i className="bi bi-funnel-fill" aria-hidden="true"></i></span>
+                            <span>ORIGEM E CONFIGURAÇÃO</span>
+                          </div>
 
                           <div>
-                            <label className="text-muted small fw-bold mb-1">Título do Documento</label>
+                            <label className="report-builder-field-label">Título do Documento</label>
                             <input
                               type="text"
-                              className="form-control shadow-none border-secondary border-opacity-25 rounded-3"
+                              className="form-control report-builder-input shadow-none border-secondary border-opacity-25 rounded-3"
                               placeholder="Ex: Relatório de Custos Q3"
                               value={tituloRelatorio}
-                              onChange={e => setTituloRelatorio(e.target.value)}
+                              onChange={e => {
+                                setTituloRelatorio(e.target.value);
+                                setTituloRelatorioEditado(true);
+                              }}
                             />
                           </div>
 
                           <div className="mt-2">
-                            <label className="text-muted small fw-bold mb-2">Base de Dados</label>
+                            <label className="report-builder-field-label">Base de Dados</label>
                             <div
-                              className={`p-2 rounded-3 border cursor-pointer transition-all mb-2 ${filtroRel.fonteDados === 'gabaritos' ? 'border-primary bg-primary bg-opacity-10' : 'border-secondary border-opacity-25 hover-bg-light'}`}
+                              className={`report-builder-database-option${filtroRel.fonteDados === 'gabaritos' ? ' is-active' : ''}`}
                               style={{ cursor: 'pointer' }}
-                              onClick={() => setFiltroRel({ ...filtroRel, fonteDados: 'gabaritos' })}
+                              onClick={() => {
+                                setFiltroRel((current) => ({ ...current, fonteDados: 'gabaritos', status: '' }));
+                                setDropdownAberto(false);
+                              }}
                             >
-                              <div className={`fw-bold small ${filtroRel.fonteDados === 'gabaritos' ? 'text-primary' : 'text-dark'}`}><i className="bi bi-box me-2"></i>Inventário Geral</div>
+                              <div className="report-builder-database-option-label"><i className="bi bi-box" aria-hidden="true"></i><span>Inventário Geral</span></div>
                             </div>
 
                             <div
-                              className={`p-2 rounded-3 border cursor-pointer transition-all ${filtroRel.fonteDados === 'alteracoes' ? 'border-primary bg-primary bg-opacity-10' : 'border-secondary border-opacity-25 hover-bg-light'}`}
+                              className={`report-builder-database-option${filtroRel.fonteDados === 'alteracoes' ? ' is-active' : ''}`}
                               style={{ cursor: 'pointer' }}
-                              onClick={() => setFiltroRel({ ...filtroRel, fonteDados: 'alteracoes' })}
+                              onClick={() => {
+                                setFiltroRel((current) => ({ ...current, fonteDados: 'alteracoes', status: '' }));
+                                setDropdownAberto(false);
+                              }}
                             >
-                              <div className={`fw-bold small ${filtroRel.fonteDados === 'alteracoes' ? 'text-primary' : 'text-dark'}`}><i className="bi bi-tools me-2"></i>Histórico Manutenções</div>
+                              <div className="report-builder-database-option-label"><i className="bi bi-tools" aria-hidden="true"></i><span>Histórico Manutenções</span></div>
+                            </div>
+
+                            <div
+                              className={`report-builder-database-option${filtroRel.fonteDados === 'fechamento' ? ' is-active' : ''}`}
+                              style={{ cursor: 'pointer' }}
+                              onClick={() => {
+                                setFiltroRel((current) => ({ ...current, fonteDados: 'fechamento', status: '' }));
+                                setDropdownAberto(false);
+                              }}
+                            >
+                              <div className="report-builder-database-option-label"><i className="bi bi-journal-check" aria-hidden="true"></i><span>Fechamento Contábil (Mensal)</span></div>
                             </div>
                           </div>
+
+                          {filtroRel.fonteDados !== 'fechamento' && (
+                            <div className="report-builder-left-filters">
+                              <div>
+                                <label className="report-builder-field-label">Data Mínima</label>
+                                <div className="d-flex align-items-center gap-2">
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <DatePickerField
+                                      value={filtroRel.dataInicio}
+                                      onChange={(value) => setFiltroRel((current) => ({ ...current, dataInicio: value }))}
+                                      allowClear={false}
+                                      placeholder="dd/mm/aaaa"
+                                    />
+                                  </div>
+                                  {filtroRel.dataInicio && (
+                                    <button
+                                      type="button"
+                                      aria-label="Limpar data mínima"
+                                      title="Limpar data"
+                                      className="btn btn-light border d-flex align-items-center justify-content-center"
+                                      style={{ width: '36px', height: '36px', borderRadius: '9px', flexShrink: 0, color: '#64748b' }}
+                                      onClick={() => setFiltroRel((current) => ({ ...current, dataInicio: '' }))}
+                                    >
+                                      <i className="bi bi-x-lg" style={{ fontSize: '12px' }} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div>
+                                <label className="report-builder-field-label">Apenas do Item</label>
+                                <SmartPopover isOpen={dropdownAberto} onClose={() => setDropdownAberto(false)} matchWidth={true} trigger={
+                                  <div className="position-relative w-100">
+                                    <i className="bi bi-search position-absolute text-muted" style={{ top: '50%', left: '12px', transform: 'translateY(-50%)' }}></i>
+                                    <input
+                                      type="text"
+                                      className={`form-control shadow-none border-secondary border-opacity-25 rounded-3 ${dropdownAberto ? 'focus-active' : ''}`}
+                                      style={{ paddingLeft: '35px', height: '36px' }}
+                                      placeholder="Buscar por referência, nome, modelo ou código..."
+                                      tabIndex={0}
+                                      value={buscaGabaritoModal}
+                                      onChange={(event) => {
+                                        setBuscaGabaritoModal(event.target.value);
+                                        setDropdownAberto(true);
+                                        setShowDatePicker(false);
+                                        setFiltroRel((current) => ({ ...current, gabaritoId: '' }));
+                                      }}
+                                      onFocus={() => {
+                                        setDropdownAberto(true);
+                                        setShowDatePicker(false);
+                                      }}
+                                    />
+                                  </div>
+                                }>
+                                  <div className="bg-white border border-secondary border-opacity-25 rounded-3 shadow-lg custom-scrollbar py-1" style={{ maxHeight: '200px', overflowY: 'auto' }}>
+                                    {gabaritosFiltradosModal.map((gabarito) => {
+                                      const isSelected = filtroRel.gabaritoId === gabarito.id;
+                                      return (
+                                        <div
+                                          key={gabarito.id}
+                                          className={`dropdown-item-pill ${isSelected ? 'selected' : ''}`}
+                                          onClick={() => {
+                                            setFiltroRel((current) => ({ ...current, gabaritoId: gabarito.id }));
+                                            setBuscaGabaritoModal(gabarito.referencia);
+                                            setDropdownAberto(false);
+                                          }}
+                                        >
+                                          {gabarito.referencia}
+                                        </div>
+                                      );
+                                    })}
+                                    {gabaritosFiltradosModal.length === 0 && (
+                                      <div className="p-3 text-muted small text-center">Nenhum encontrado.</div>
+                                    )}
+                                  </div>
+                                </SmartPopover>
+                              </div>
+                            </div>
+                          )}
+
+                          {filtroRel.fonteDados === 'fechamento' && (
+                            <div className="accounting-report-setup">
+                              <div>
+                                <div className="report-builder-field-label">Competência</div>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr', gap: '8px' }}>
+                                  <FormCustomSelect
+                                    id="fechamento-mes"
+                                    options={meses.map((mes, index) => ({ value: String(index + 1), label: mes }))}
+                                    value={String(competenciaMes)}
+                                    onChange={(value) => setCompetenciaMes(Number(value))}
+                                    placeholder="Mês"
+                                  />
+                                  <FormCustomSelect
+                                    id="fechamento-ano"
+                                    options={Array.from({ length: 11 }, (_, index) => {
+                                      const year = new Date().getFullYear() - 10 + index;
+                                      return { value: String(year), label: String(year) };
+                                    })}
+                                    value={String(competenciaAno)}
+                                    onChange={(value) => setCompetenciaAno(Number(value))}
+                                    placeholder="Ano"
+                                  />
+                                </div>
+                              </div>
+
+                              <div>
+                                <div className="report-builder-field-label">Escopo do Fechamento</div>
+                                <div className="accounting-report-scope-grid">
+                                  {[
+                                    { key: 'gabaritosConcluidos', label: 'Concluídos', count: contagemEscopoFechamento.gabaritosConcluidos },
+                                    { key: 'gabaritosParciais', label: 'Parciais', count: contagemEscopoFechamento.gabaritosParciais },
+                                    { key: 'alteracoes', label: 'Alterações', count: contagemEscopoFechamento.alteracoes },
+                                    { key: 'infraestrutura', label: 'Infraestrutura', count: contagemEscopoFechamento.infraestrutura },
+                                  ].map((option) => (
+                                    <label key={option.key} className="accounting-report-scope-row">
+                                      <span className="d-flex align-items-center gap-2">
+                                        <ReportCheckbox
+                                          checked={escopoFechamento[option.key as keyof typeof escopoFechamento]}
+                                          onChange={(event) => setEscopoFechamento((current) => ({
+                                            ...current,
+                                            [option.key]: event.target.checked,
+                                          }))}
+                                        />
+                                        <span>{option.label}</span>
+                                      </span>
+                                      <span className="accounting-report-count">{option.count}</span>
+                                    </label>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
 
-                    <div className="col-md-8 d-flex flex-column gap-3">
+                    <div className="accounting-report-content">
                       <div>
-                        <h6 className="fw-bold text-secondary mb-2 text-uppercase" style={{ letterSpacing: '0.5px', fontSize: '0.80rem' }}>
-                          <i className="bi bi-sliders me-2 text-warning"></i>2. Filtros e Colunas Exibidas
-                        </h6>
-                        <div className="bg-white p-3 p-md-4 rounded-4 shadow-sm border border-secondary border-opacity-25">
+                        <div className="report-builder-card bg-white rounded-4 shadow-sm border">
+                          <div className="report-builder-section-heading">
+                            <span className="report-builder-section-icon"><i className="bi bi-sliders" aria-hidden="true"></i></span>
+                            <span>{filtroRel.fonteDados === 'fechamento' ? 'RESUMO PRÉVIO E ITENS' : 'FILTROS E COLUNAS EXIBIDAS'}</span>
+                          </div>
 
-                          {/* GRID DE FILTROS COM DROPDOWNS CUSTOMIZADOS */}
-                          <div className="row g-3 mb-3 pb-3 border-bottom border-secondary border-opacity-25">
+                          {filtroRel.fonteDados === 'fechamento' ? (
+                            <div className="accounting-report-panel">
+                              {erroProjetosRelatorio && escopoFechamento.infraestrutura && (
+                                <div className="alert alert-danger py-2 px-3 mb-0 small d-flex justify-content-between align-items-center">
+                                  <span>Não foi possível carregar Projetos de Infraestrutura: {erroProjetosRelatorio}</span>
+                                  <button type="button" className="btn btn-sm btn-outline-danger ms-2" onClick={() => void carregarProjetosRelatorio()}>
+                                    Tentar novamente
+                                  </button>
+                                </div>
+                              )}
+                              <div className="accounting-report-kpis">
+                                <div className="accounting-report-kpi accounting-report-kpi-items">
+                                  <span>Itens</span>
+                                  <div className="accounting-report-kpi-item-counts">
+                                    <div><strong>{resumoFechamento.concluidos}</strong><span>Concluídos</span></div>
+                                    <div><strong>{resumoFechamento.parciais}</strong><span>Parciais</span></div>
+                                  </div>
+                                </div>
+                                <div className="accounting-report-kpi">
+                                  <span>Horas por Etapa</span>
+                                  <div className="accounting-report-hours-stages">
+                                    <div><span>Proj.</span><strong>{formatarHorasCompacto(resumoFechamento.horasProjeto)}</strong></div>
+                                    <div><span>Cad.</span><strong>{formatarHorasCompacto(resumoFechamento.horasCadastro)}</strong></div>
+                                    <div><span>Mont.</span><strong>{formatarHorasCompacto(resumoFechamento.horasMontagem)}</strong></div>
+                                  </div>
+                                </div>
+                                <div className="accounting-report-kpi accounting-report-kpi-hours">
+                                  <span>Total de Horas</span>
+                                  <strong>{resumoFechamento.horasTotal.toFixed(2)}h</strong>
+                                </div>
+                                <div className="accounting-report-kpi accounting-report-kpi-value">
+                                  <span>Valor Total</span>
+                                  <strong>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(resumoFechamento.valorTotal)}</strong>
+                                </div>
+                              </div>
 
-                            <div className="col-12">
-                              <label className="text-muted small fw-bold mb-2">Filtro de Status</label>
-                              <div className="d-flex flex-wrap gap-2">
-                                {['Todos', 'Projeto', 'Fabricação', 'Tryout', 'Concluído'].map((opt) => {
-                                  const val = opt === 'Todos' ? '' : opt;
-                                  const isSelected = filtroRel.status === val;
+                              <div className="accounting-report-list-heading">
+                                <strong>Itens do Fechamento</strong>
+                                <span>{itensFechamentoSelecionadosLista.length} de {itensFechamentoContabil.length} selecionados</span>
+                              </div>
+                              <div className="accounting-report-list-toolbar">
+                                <div className="accounting-report-list-controls">
+                                  <label className="accounting-report-search">
+                                    <i className="bi bi-search" aria-hidden="true"></i>
+                                    <input
+                                      type="search"
+                                      value={buscaFechamento}
+                                      onChange={(event) => setBuscaFechamento(event.target.value)}
+                                      placeholder="Filtrar por referência, nome ou código..."
+                                      aria-label="Filtrar itens do fechamento"
+                                    />
+                                  </label>
+                                  <div className="accounting-report-quick-filters" role="group" aria-label="Filtrar por situação">
+                                    {(['Todos', 'Concluídos', 'Parciais'] as const).map((filter) => (
+                                      <button
+                                        key={filter}
+                                        type="button"
+                                        className={`accounting-report-filter-pill${filtroSituacaoFechamento === filter ? ' is-active' : ''}`}
+                                        aria-pressed={filtroSituacaoFechamento === filter}
+                                        onClick={() => setFiltroSituacaoFechamento(filter)}
+                                      >
+                                        {filter}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="accounting-report-select-all"
+                                  disabled={!itensFechamentoVisiveis.length}
+                                  onClick={() => setItensFechamentoSelecionados((current) => {
+                                    const idsVisiveis = new Set(itensFechamentoVisiveis.map((item) => item.id));
+                                    const todosVisiveisSelecionados = [...idsVisiveis].every((id) => current.includes(id));
+                                    return todosVisiveisSelecionados
+                                      ? current.filter((id) => !idsVisiveis.has(id))
+                                      : [...new Set([...current, ...idsVisiveis])];
+                                  })}
+                                >
+                                  {itensFechamentoVisiveis.length > 0 && itensFechamentoVisiveis.every((item) => itensFechamentoSelecionados.includes(item.id))
+                                    ? 'Desmarcar todos'
+                                    : 'Selecionar todos'}
+                                </button>
+                              </div>
+
+                              <div className="accounting-report-list custom-scrollbar">
+                                {carregandoProjetosRelatorio && escopoFechamento.infraestrutura && (
+                                  <div className="px-3 py-3 text-muted small border-bottom">
+                                    <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                                    Carregando projetos de infraestrutura...
+                                  </div>
+                                )}
+                                {itensFechamentoVisiveis.map((item) => {
+                                  const checked = itensFechamentoSelecionados.includes(item.id);
+                                  const tituloBase = item.fonte === 'alteracao'
+                                    ? item.titulo || item.referencia
+                                    : [item.referencia, item.titulo].filter((value, index, values) => value && values.indexOf(value) === index).join(' · ');
+                                  const tituloItem = item.fonte === 'alteracao'
+                                    ? `${tituloBase || 'Item sem referência'} · ${item.revisao || '—'} (${item.classificacao || 'Melhoria'})`
+                                    : tituloBase || 'Item sem referência';
+                                  const horasPorEtapa = [
+                                    item.horasProjeto > 0 ? `Proj: ${formatarHorasCompacto(item.horasProjeto)}` : '',
+                                    item.horasCadastro > 0 ? `Cad: ${formatarHorasCompacto(item.horasCadastro)}` : '',
+                                    item.horasMontagem > 0 ? `Mont: ${formatarHorasCompacto(item.horasMontagem)}` : '',
+                                  ].filter(Boolean);
+                                  const detalhamentoHoras = horasPorEtapa.length
+                                    ? horasPorEtapa.join(' · ')
+                                    : item.horasTotal > 0 ? `Horas: ${formatarHorasCompacto(item.horasTotal)}` : '';
+                                  const origemItem = item.fonte === 'gabarito' ? 'Gabarito' : item.fonte === 'alteracao' ? 'Alteração' : 'Infraestrutura';
+                                  const temCodigoContabil = Boolean(item.codigoContabil) && item.codigoContabil !== 'Sem Código Contábil';
+                                  const badgeStyle = item.situacaoContabil === 'Concluído'
+                                    ? { background: '#dcfce7', color: '#15803d' }
+                                    : item.situacaoContabil === 'Parcial — Projeto'
+                                      ? { background: '#eff6ff', color: '#1d4ed8' }
+                                      : item.situacaoContabil === 'Parcial — Projeto + Cadastro'
+                                        ? { background: '#eff6ff', color: '#1d4ed8' }
+                                      : item.situacaoContabil === 'Parcial — Cadastro'
+                                        ? { background: '#f1f5f9', color: '#475569' }
+                                        : item.situacaoContabil.includes('Montagem')
+                                          ? { background: '#fef3c7', color: '#b45309' }
+                                          : { background: '#f1f5f9', color: '#475569' };
                                   return (
-                                    <button
-                                      key={opt}
-                                      className={`btn btn-sm rounded-pill fw-bold px-3 transition-all ${isSelected ? 'btn-primary shadow-sm text-white' : 'btn-light border text-secondary hover-bg-light'}`}
-                                      onClick={(e) => {
-                                        e.preventDefault();
-                                        setFiltroRel({ ...filtroRel, status: val });
-                                      }}
-                                    >
-                                      {opt}
-                                    </button>
-                                  )
+                                    <label key={item.id} className="accounting-report-item">
+                                      <ReportCheckbox
+                                        checked={checked}
+                                        onChange={(event) => setItensFechamentoSelecionados((current) =>
+                                          event.target.checked
+                                            ? [...current, item.id]
+                                            : current.filter((id) => id !== item.id)
+                                        )}
+                                      />
+                                      <span className="accounting-report-item-copy">
+                                        <strong>{tituloItem}</strong>
+                                        <span className="accounting-report-item-meta">
+                                          <span>
+                                            {origemItem}
+                                            {detalhamentoHoras ? ` · ${detalhamentoHoras}` : ''}
+                                            {` · Valor: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(item.valorTotal)}`}
+                                          </span>
+                                          {temCodigoContabil ? (
+                                            <span className="accounting-report-code">Cód: {item.codigoContabil}</span>
+                                          ) : (item.fonte === 'gabarito' || item.fonte === 'alteracao') ? (
+                                            <span className="accounting-report-code-missing">Sem cód. contábil</span>
+                                          ) : null}
+                                        </span>
+                                      </span>
+                                      <span className="accounting-report-badge" style={badgeStyle}>{item.situacaoContabil}</span>
+                                    </label>
+                                  );
                                 })}
+                                {!itensFechamentoVisiveis.length && !carregandoProjetosRelatorio && (
+                                  <div className="p-4 text-center text-muted small">
+                                    Nenhum item corresponde à busca ou aos filtros selecionados.
+                                  </div>
+                                )}
                               </div>
                             </div>
-
-                            <div className="col-md-6 position-relative">
-                              <label className="text-muted small fw-bold mb-1">Data Mínima</label>
-                              <SmartPopover isOpen={showDatePicker} onClose={() => setShowDatePicker(false)} placement="bottom" matchWidth={false} trigger={
-                                <div className={`form-control shadow-none border-secondary border-opacity-25 rounded-3 d-flex justify-content-between align-items-center bg-white custom-select-box ${showDatePicker ? 'focus-active' : ''}`} tabIndex={0} onClick={() => { setShowDatePicker(!showDatePicker); setDropdownAberto(false); }} style={{ cursor: 'pointer', height: '38px' }}>
-                                  <span className={filtroRel.dataInicio === '' ? 'text-muted' : 'text-dark fw-medium'}>{filtroRel.dataInicio ? formatarDataVisual(filtroRel.dataInicio) : 'dd/mm/aaaa'}</span>
-                                  <i className="bi bi-calendar3 text-muted small"></i>
-                                </div>
-                              }>
-                                {renderInteractiveCalendar(true)}
-                              </SmartPopover>
-                            </div>
-
-                            <div className="col-md-6 position-relative">
-                              <label className="text-muted small fw-bold mb-1">Apenas do Item</label>
-                              <SmartPopover isOpen={dropdownAberto} onClose={() => setDropdownAberto(false)} matchWidth={true} trigger={
-                                <div className="position-relative w-100">
-                                  <i className="bi bi-search position-absolute text-muted" style={{ top: '50%', left: '12px', transform: 'translateY(-50%)' }}></i>
-                                  <input type="text" className={`form-control shadow-none border-secondary border-opacity-25 rounded-3 ${dropdownAberto ? 'focus-active' : ''}`} style={{ paddingLeft: '35px', height: '38px' }} placeholder="Buscar..." tabIndex={0} value={buscaGabaritoModal} onChange={e => { setBuscaGabaritoModal(e.target.value); setDropdownAberto(true); setShowDatePicker(false); setFiltroRel({ ...filtroRel, gabaritoId: '' }); }} onFocus={() => { setDropdownAberto(true); setShowDatePicker(false); }} />
-                                </div>
-                              }>
-                                <div className="bg-white border border-secondary border-opacity-25 rounded-3 shadow-lg custom-scrollbar py-1" style={{ maxHeight: '200px', overflowY: 'auto' }}>
-                                  {gabaritosFiltradosModal.map(g => {
-                                    const isSelected = filtroRel.gabaritoId === g.id;
+                          ) : (
+                            <>
+                              <div className="report-builder-status">
+                                <label className="report-builder-field-label">Filtro de Status</label>
+                                <div className="d-flex flex-wrap gap-2">
+                                  {['Todos', ...statusDisponiveisRelatorio].map((opt) => {
+                                    const val = opt === 'Todos' ? '' : opt;
+                                    const isSelected = filtroRel.status === val;
                                     return (
-                                      <div key={g.id} className={`dropdown-item-pill ${isSelected ? 'selected' : ''}`} onClick={() => { setFiltroRel({ ...filtroRel, gabaritoId: g.id }); setBuscaGabaritoModal(`${g.referencia}`); setDropdownAberto(false); }}>
-                                        {g.referencia}
-                                      </div>
-                                    )
+                                      <button
+                                        key={opt}
+                                        type="button"
+                                        className={`btn btn-sm rounded-pill fw-bold px-3 transition-all ${isSelected ? 'btn-primary shadow-sm text-white' : 'btn-light border text-secondary hover-bg-light'}`}
+                                        onClick={() => setFiltroRel((current) => ({ ...current, status: val }))}
+                                      >
+                                        {opt}
+                                      </button>
+                                    );
                                   })}
-                                  {gabaritosFiltradosModal.length === 0 && <div className="p-3 text-muted small text-center">Nenhum encontrado.</div>}
                                 </div>
-                              </SmartPopover>
-                            </div>
-                          </div>
+                              </div>
 
                           {/* SELEÇÃO DE COLUNAS */}
                           <div className="d-flex justify-content-between align-items-center mb-3">
-                            <label className="text-muted small fw-bold mb-0">
+                            <label className="report-builder-field-label mb-0">
                               <i className="bi bi-layout-three-columns me-2 text-info"></i>Selecione os dados que deseja imprimir nas colunas:
                             </label>
                             <div className="form-check form-switch m-0 d-flex align-items-center gap-2">
@@ -2693,40 +4442,47 @@ export const Gabaritos = () => {
                                 onChange={handleToggleAllColumns}
                                 style={{ cursor: 'pointer' }}
                               />
-                              <label className="form-check-label text-muted small fw-bold mb-0" htmlFor="selectAllToggle" style={{ cursor: 'pointer' }}>
+                              <label className="form-check-label report-builder-field-label mb-0" htmlFor="selectAllToggle" style={{ cursor: 'pointer' }}>
                                 Selecionar Todos
                               </label>
                             </div>
                           </div>
 
-                          <div className="row g-2">
-                            {filtroRel.fonteDados === 'gabaritos' ? (
-                              <>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.referencia} onChange={(e) => setColunasBase({ ...colunasBase, referencia: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Referência</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.nome} onChange={(e) => setColunasBase({ ...colunasBase, nome: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Dispositivo</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.conjunto} onChange={(e) => setColunasBase({ ...colunasBase, conjunto: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Aplicação</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.refConjunto} onChange={(e) => setColunasBase({ ...colunasBase, refConjunto: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Ref. Aplicação</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.refMaquina} onChange={(e) => setColunasBase({ ...colunasBase, refMaquina: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Ref. Máquina</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.descMaquina} onChange={(e) => setColunasBase({ ...colunasBase, descMaquina: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Modelo Máquina</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.tamanho} onChange={(e) => setColunasBase({ ...colunasBase, tamanho: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Tamanho</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.qtd} onChange={(e) => setColunasBase({ ...colunasBase, qtd: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Quantidades</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.horas} onChange={(e) => setColunasBase({ ...colunasBase, horas: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Horas de Exec.</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.custo} onChange={(e) => setColunasBase({ ...colunasBase, custo: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Custo Mat. Prima</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.valor} onChange={(e) => setColunasBase({ ...colunasBase, valor: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Valor Final</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.status} onChange={(e) => setColunasBase({ ...colunasBase, status: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Status</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasBase.data} onChange={(e) => setColunasBase({ ...colunasBase, data: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Data Alteração</label></div></div>
-                              </>
-                            ) : (
-                              <>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasAlt.gabarito} onChange={(e) => setColunasAlt({ ...colunasAlt, gabarito: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Gabarito Base</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasAlt.nome} onChange={(e) => setColunasAlt({ ...colunasAlt, nome: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Nome Dispositivo</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasAlt.revisao} onChange={(e) => setColunasAlt({ ...colunasAlt, revisao: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Revisão</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasAlt.status} onChange={(e) => setColunasAlt({ ...colunasAlt, status: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Status</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasAlt.data} onChange={(e) => setColunasAlt({ ...colunasAlt, data: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Data Manutenção</label></div></div>
-                                <div className="col-4"><div className="form-check form-switch"><input className="form-check-input shadow-none" type="checkbox" checked={colunasAlt.motivo} onChange={(e) => setColunasAlt({ ...colunasAlt, motivo: e.target.checked })} /><label className="form-check-label text-muted small fw-medium">Motivo/Descrição</label></div></div>
-                              </>
-                            )}
+                          <div className="report-builder-column-grid">
+                            {(filtroRel.fonteDados === 'gabaritos' ? opcoesColunasBase : opcoesColunasAlt).map((opcao) => {
+                              const baseAtiva = filtroRel.fonteDados === 'gabaritos';
+                              const selecionada = baseAtiva
+                                ? colunasBase[opcao.key as keyof typeof colunasBase]
+                                : colunasAlt[opcao.key as keyof typeof colunasAlt];
+                              return (
+                                <div className="form-check form-switch m-0" key={`${filtroRel.fonteDados}-${opcao.key}`}>
+                                  <input
+                                    className="form-check-input shadow-none"
+                                    type="checkbox"
+                                    id={`relatorio-coluna-${filtroRel.fonteDados}-${opcao.key}`}
+                                    checked={selecionada}
+                                    onChange={(e) => {
+                                      if (baseAtiva) {
+                                        const key = opcao.key as keyof typeof colunasBase;
+                                        setColunasBase({ ...colunasBase, [key]: e.target.checked });
+                                      } else {
+                                        const key = opcao.key as keyof typeof colunasAlt;
+                                        setColunasAlt({ ...colunasAlt, [key]: e.target.checked });
+                                      }
+                                    }}
+                                  />
+                                  <label
+                                    className="form-check-label text-muted small fw-medium"
+                                    htmlFor={`relatorio-coluna-${filtroRel.fonteDados}-${opcao.key}`}
+                                  >
+                                    {opcao.label}
+                                  </label>
+                                </div>
+                              );
+                            })}
                           </div>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -2950,6 +4706,158 @@ export const Gabaritos = () => {
                                 onBlur={e => { e.target.style.borderColor = '#cbd5e1'; e.target.style.boxShadow = 'none'; }}
                               />
                             </div>
+                            <div className="col-6">
+                              <label className="form-label mb-1.5 fw-bold" style={{ fontSize: '0.74rem', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                                Modelo da Máquina
+                              </label>
+                              <input
+                                type="text"
+                                className="form-control"
+                                style={{
+                                  height: '40px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #cbd5e1',
+                                  fontSize: '0.86rem',
+                                  color: '#0f172a',
+                                  boxShadow: 'none'
+                                }}
+                                tabIndex={0}
+                                placeholder="Ex: AGROSS 4500"
+                                value={formData.modeloMaquina || ''}
+                                onChange={e => setFormData({ ...formData, modeloMaquina: e.target.value })}
+                                onFocus={e => { e.target.style.borderColor = '#2563eb'; e.target.style.boxShadow = '0 0 0 3px rgba(37, 99, 235, 0.12)'; }}
+                                onBlur={e => { e.target.style.borderColor = '#cbd5e1'; e.target.style.boxShadow = 'none'; }}
+                              />
+                            </div>
+                            <div className="col-6">
+                              <label className="form-label mb-1.5 fw-bold" style={{ fontSize: '0.74rem', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                                Códigos Contábeis
+                              </label>
+                              <div
+                                style={{
+                                  minHeight: '38px',
+                                  padding: '4px 8px',
+                                  borderRadius: '10px',
+                                  border: '1px solid #e2e8f0',
+                                  background: '#ffffff',
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
+                                }}
+                                onClick={(e) => {
+                                  const input = e.currentTarget.querySelector('input');
+                                  input?.focus();
+                                }}
+                              >
+                                {parseCodigosContabeis(formData.codigoContabil).map((codigo) => (
+                                  <span
+                                    key={codigo}
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '6px',
+                                      background: '#eff6ff',
+                                      color: '#1d4ed8',
+                                      border: '1px solid #bfdbfe',
+                                      borderRadius: '6px',
+                                      padding: '2px 8px',
+                                      fontSize: '12px',
+                                      fontWeight: 600,
+                                      lineHeight: 1.4,
+                                    }}
+                                  >
+                                    {codigo}
+                                    <button
+                                      type="button"
+                                      aria-label={`Remover código contábil ${codigo}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setFormData((current: any) => ({
+                                          ...current,
+                                          codigoContabil: parseCodigosContabeis(current.codigoContabil).filter(item => item !== codigo),
+                                        }));
+                                      }}
+                                      style={{
+                                        border: 0,
+                                        padding: 0,
+                                        background: 'transparent',
+                                        color: '#1d4ed8',
+                                        fontSize: '15px',
+                                        lineHeight: 1,
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                ))}
+                                <input
+                                  type="text"
+                                  aria-label="Adicionar código contábil"
+                                  placeholder={parseCodigosContabeis(formData.codigoContabil).length ? 'Adicionar código...' : 'Ex: 1.2.3.004'}
+                                  value={codigoContabilDraft}
+                                  onChange={(e) => {
+                                    const partes = e.target.value.split(',');
+                                    if (partes.length > 1) {
+                                      adicionarCodigosContabeis(partes.slice(0, -1));
+                                      setCodigoContabilDraft(partes[partes.length - 1].trimStart());
+                                    } else {
+                                      setCodigoContabilDraft(e.target.value);
+                                    }
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ',') {
+                                      e.preventDefault();
+                                      adicionarCodigosContabeis([codigoContabilDraft]);
+                                    } else if (e.key === 'Backspace' && !codigoContabilDraft) {
+                                      const codigos = parseCodigosContabeis(formData.codigoContabil);
+                                      if (codigos.length > 0) {
+                                        setFormData((current: any) => ({
+                                          ...current,
+                                          codigoContabil: codigos.slice(0, -1),
+                                        }));
+                                      }
+                                    }
+                                  }}
+                                  style={{
+                                    flex: '1 1 100px',
+                                    minWidth: '90px',
+                                    height: '26px',
+                                    padding: 0,
+                                    border: 0,
+                                    outline: 0,
+                                    background: 'transparent',
+                                    color: '#0f172a',
+                                    fontSize: '0.82rem',
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  aria-label="Adicionar código contábil"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    adicionarCodigosContabeis([codigoContabilDraft]);
+                                  }}
+                                  style={{
+                                    flex: '0 0 24px',
+                                    width: '24px',
+                                    height: '24px',
+                                    padding: 0,
+                                    border: '1px solid #e2e8f0',
+                                    borderRadius: '6px',
+                                    background: '#f8fafc',
+                                    color: '#475569',
+                                    fontSize: '16px',
+                                    lineHeight: 1,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
 
                             {/* UPLOADS */}
                             <div className="col-6 mt-1">
@@ -2957,7 +4865,7 @@ export const Gabaritos = () => {
                                 Miniatura: Dispositivo
                               </label>
                               <div
-                                className="d-flex align-items-center justify-content-center p-2.5 rounded-3 position-relative"
+                                className="um-upload-dropzone d-flex align-items-center justify-content-center p-2.5 rounded-3 position-relative"
                                 style={{
                                   cursor: 'pointer',
                                   minHeight: '94px',
@@ -3033,7 +4941,7 @@ export const Gabaritos = () => {
                                 Miniatura: Conjunto
                               </label>
                               <div
-                                className="d-flex align-items-center justify-content-center p-2.5 rounded-3 position-relative"
+                                className="um-upload-dropzone d-flex align-items-center justify-content-center p-2.5 rounded-3 position-relative"
                                 style={{
                                   cursor: 'pointer',
                                   minHeight: '94px',
@@ -3132,59 +5040,18 @@ export const Gabaritos = () => {
                               <label className="form-label mb-1.5 fw-bold" style={{ fontSize: '0.74rem', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
                                 Tamanho
                               </label>
-                              <SmartPopover
-                                isOpen={dropdownTamanhoAberto}
-                                onClose={() => setDropdownTamanhoAberto(false)}
-                                matchWidth={true}
-                                trigger={
-                                  <div
-                                    className={`form-control d-flex justify-content-between align-items-center bg-white ${dropdownTamanhoAberto ? 'focus-active' : ''}`}
-                                    style={{
-                                      cursor: 'pointer',
-                                      height: '40px',
-                                      borderRadius: '10px',
-                                      border: `1px solid ${dropdownTamanhoAberto ? '#2563eb' : '#cbd5e1'}`,
-                                      boxShadow: dropdownTamanhoAberto ? '0 0 0 3px rgba(37, 99, 235, 0.12)' : 'none',
-                                      fontSize: '0.86rem',
-                                      color: '#0f172a',
-                                      transition: 'all 0.15s ease'
-                                    }}
-                                    tabIndex={0}
-                                    onClick={() => setDropdownTamanhoAberto(!dropdownTamanhoAberto)}
-                                  >
-                                    <span className="fw-medium text-truncate">
-                                      {formData.tamanho === 'PP' ? 'Muito Pequeno (PP)' : formData.tamanho === 'P' ? 'Pequeno (P)' : formData.tamanho === 'M' ? 'Médio (M)' : formData.tamanho === 'G1' ? 'Grande (G1)' : formData.tamanho === 'G2' ? 'Extra Grande (G2)' : 'Médio (M)'}
-                                    </span>
-                                    <i className={`bi bi-chevron-down text-muted small icon-transition ${dropdownTamanhoAberto ? 'open' : ''}`}></i>
-                                  </div>
-                                }
-                              >
-                                <div className="bg-white rounded-3 shadow-lg py-1" style={{ borderRadius: '12px', border: '1px solid #cbd5e1' }}>
-                                  <div className="d-flex flex-column">
-                                    {[
-                                      { val: 'PP', label: 'Muito Pequeno (PP)' },
-                                      { val: 'P', label: 'Pequeno (P)' },
-                                      { val: 'M', label: 'Médio (M)' },
-                                      { val: 'G1', label: 'Grande (G1)' },
-                                      { val: 'G2', label: 'Extra Grande (G2)' }
-                                    ].map((opt) => {
-                                      const isSelected = (formData.tamanho || 'M') === opt.val;
-                                      return (
-                                        <div
-                                          key={opt.val}
-                                          className={`dropdown-item-pill ${isSelected ? 'selected' : ''}`}
-                                          onClick={() => {
-                                            setFormData({ ...formData, tamanho: opt.val });
-                                            setDropdownTamanhoAberto(false);
-                                          }}
-                                        >
-                                          {opt.label}
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              </SmartPopover>
+                              <FormCustomSelect
+                                options={[
+                                  { value: 'PP', label: 'Muito Pequeno (PP)' },
+                                  { value: 'P', label: 'Pequeno (P)' },
+                                  { value: 'M', label: 'Médio (M)' },
+                                  { value: 'G1', label: 'Grande (G1)' },
+                                  { value: 'G2', label: 'Extra Grande (G2)' },
+                                ]}
+                                value={formData.tamanho || 'M'}
+                                onChange={value => setFormData((current: any) => ({ ...current, tamanho: value }))}
+                                placeholder="Selecione o tamanho"
+                              />
                             </div>
 
                             <div className="col-6">
@@ -3211,49 +5078,7 @@ export const Gabaritos = () => {
                               />
                             </div>
 
-                            <div className="col-6">
-                              <label className="form-label mb-1.5 fw-bold" style={{ fontSize: '0.74rem', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
-                                Horas Execução
-                              </label>
-                              <div className="input-group">
-                                <input
-                                  type="text"
-                                  className="form-control"
-                                  style={{
-                                    height: '40px',
-                                    borderTopLeftRadius: '10px',
-                                    borderBottomLeftRadius: '10px',
-                                    border: '1px solid #cbd5e1',
-                                    borderRight: 'none',
-                                    fontSize: '0.86rem',
-                                    color: '#0f172a',
-                                    boxShadow: 'none'
-                                  }}
-                                  tabIndex={0}
-                                  placeholder="Ex: 10,5"
-                                  value={formData.horasExecucao}
-                                  onChange={e => setFormData({ ...formData, horasExecucao: e.target.value })}
-                                  onFocus={e => { e.target.style.borderColor = '#2563eb'; e.target.style.boxShadow = '0 0 0 3px rgba(37, 99, 235, 0.12)'; }}
-                                  onBlur={e => { e.target.style.borderColor = '#cbd5e1'; e.target.style.boxShadow = 'none'; }}
-                                />
-                                <span
-                                  className="input-group-text fw-bold"
-                                  style={{
-                                    backgroundColor: '#f8fafc',
-                                    border: '1px solid #cbd5e1',
-                                    borderLeft: 'none',
-                                    borderTopRightRadius: '10px',
-                                    borderBottomRightRadius: '10px',
-                                    color: '#64748b',
-                                    fontSize: '0.82rem'
-                                  }}
-                                >
-                                  h
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="col-6">
+                            <div className="col-12">
                               <label className="form-label mb-1.5 fw-bold" style={{ fontSize: '0.74rem', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
                                 MP + Transf.
                               </label>
@@ -3304,12 +5129,30 @@ export const Gabaritos = () => {
                                 border: '1px solid #e2e8f0'
                               }}
                             >
+                              <div className="d-flex justify-content-between align-items-center gap-3">
+                                <span className="fw-semibold" style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                                  Horas Apontadas:
+                                </span>
+                                <span className="fw-bold text-end" style={{ fontSize: '0.82rem', color: '#334155' }}>
+                                  {modalAcao === 'editar'
+                                    ? `${formValoresMatematicos.horas.toFixed(1)}h (${horasHHMM(formValoresMatematicos.horas)})`
+                                    : '0.0h (aponte após criar o gabarito)'}
+                                </span>
+                              </div>
                               <div className="d-flex justify-content-between align-items-center">
                                 <span className="fw-semibold" style={{ fontSize: '0.8rem', color: '#64748b' }}>
                                   Custo de Execução:
                                 </span>
                                 <span className="fw-bold" style={{ fontSize: '0.88rem', color: '#334155' }}>
                                   {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(formValoresMatematicos.custoExec)}
+                                </span>
+                              </div>
+                              <div className="d-flex justify-content-between align-items-center">
+                                <span className="fw-semibold" style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                                  MP + Transf.:
+                                </span>
+                                <span className="fw-bold" style={{ fontSize: '0.88rem', color: '#334155' }}>
+                                  {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(parseDecimalSeguro(formData.custoTransformacao))}
                                 </span>
                               </div>
                               <div
@@ -3320,12 +5163,17 @@ export const Gabaritos = () => {
                                 }}
                               >
                                 <span className="fw-bold" style={{ fontSize: '0.82rem', color: '#166534', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
-                                  Valor Lançado:
+                                  {modalAcao === 'editar' ? 'Valor Total Imobilizado:' : 'Valor Lançado:'}
                                 </span>
                                 <span className="fs-5" style={{ color: '#15803d', fontWeight: 800 }}>
                                   {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(formValoresMatematicos.total)}
                                 </span>
                               </div>
+                              {modalAcao === 'editar' && (
+                                <small style={{ color: '#64748b', fontSize: '0.7rem', lineHeight: 1.35 }}>
+                                  As horas são gerenciadas exclusivamente pelo Apontamento de Horas.
+                                </small>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -3336,166 +5184,284 @@ export const Gabaritos = () => {
 
                 {/* 4. MODAL: NOVA ALTERAÇÃO GLOBAL */}
                 {modalAcao === 'nova_alteracao_global' && (
-                  <div className="row g-4 justify-content-center">
-                    <div className="col-md-10">
-                      <div className="alert alert-warning border-warning mb-2 py-1 px-3 shadow-sm" style={{ fontSize: '0.8rem' }}>
+                  <div className="gabarito-alteracao-form-grid" style={{ display: 'grid', gridTemplateColumns: '1.05fr 1fr', gap: '24px', alignItems: 'stretch', height: '100%' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', minWidth: 0 }}>
+                      <div className="alert alert-warning border-warning mb-0 shadow-sm" style={{ padding: '8px 12px', fontSize: '12px', lineHeight: 1.35 }}>
                         <i className="bi bi-info-circle-fill me-2"></i>
-                        Selecione o gabarito base que receberá a manutenção. O sistema criará um novo registro independente na tabela e retornará a etapa de trabalho para <strong>Projeto</strong>.
+                        {gabaritoAlteracaoBloqueado && itemSelecionado
+                          ? <>Gabarito <strong>{itemSelecionado.referencia ? `${itemSelecionado.referencia} - ` : ''}{itemSelecionado.nome || `ID #${itemSelecionado.id}`}</strong> pré-selecionado. {retornarAoHistoricoAlteracoes ? 'A linha do tempo será atualizada após salvar.' : 'A listagem será atualizada após salvar.'}</>
+                          : <>Selecione o gabarito base que receberá a manutenção. O sistema criará um novo registro independente na tabela e retornará a etapa de trabalho para <strong>Projeto</strong>.</>}
                       </div>
 
-                      <div className="d-flex flex-column gap-2">
                         <div>
                           <label className="text-muted fw-bold mb-1" style={{ fontSize: '0.8rem' }}>Selecione o Gabarito</label>
-                          <SmartPopover isOpen={dropdownAberto} onClose={() => setDropdownAberto(false)} matchWidth={true} trigger={
-                            <div className="position-relative w-100">
-                              <i className="bi bi-search position-absolute text-muted" style={{ top: '50%', left: '12px', transform: 'translateY(-50%)' }}></i>
-                              <input type="text" className={`form-control shadow-sm border border-secondary border-opacity-25 rounded-3 ${dropdownAberto ? 'focus-active' : ''}`} style={{ paddingLeft: '35px', height: '36px', transition: 'box-shadow 0.2s, border-color 0.2s', fontSize: '0.85rem' }} placeholder="Escreva para buscar referência ou nome..." tabIndex={0} value={buscaGabaritoModal} onChange={e => { setBuscaGabaritoModal(e.target.value); setDropdownAberto(true); setShowStatusDropdown(false); setShowDatePicker(false); setFiltroRel({ ...filtroRel, gabaritoId: '' }); }} onFocus={(e) => { setDropdownAberto(true); e.target.style.boxShadow = '0 0 0 2px rgba(13, 110, 253, 0.25)'; e.target.style.borderColor = '#0d6efd'; }} onBlur={(e) => { e.target.style.boxShadow = '0 .125rem .25rem rgba(0,0,0,.075)'; e.target.style.borderColor = 'rgba(108, 117, 125, 0.25)'; }} />
+                          {gabaritoAlteracaoBloqueado && itemSelecionado ? (
+                            <div
+                              className="alt-modal-gabarito-locked"
+                              title={`${itemSelecionado.referencia ? `${itemSelecionado.referencia} - ` : ''}${itemSelecionado.nome || `ID #${itemSelecionado.id}`}`}
+                              style={{
+                                minHeight: '42px',
+                                padding: '0 12px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '10px',
+                                borderRadius: '8px',
+                                fontSize: '13.5px',
+                                fontWeight: 600,
+                              }}
+                            >
+                              <i className="bi bi-lock-fill" aria-hidden="true" style={{ flexShrink: 0, color: '#2563eb' }}></i>
+                              <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {itemSelecionado.referencia ? `${itemSelecionado.referencia} - ` : ''}
+                                {itemSelecionado.nome || `ID #${itemSelecionado.id}`}
+                              </span>
                             </div>
-                          }>
-                            <div className="bg-white border border-secondary border-opacity-25 rounded-3 shadow-lg custom-scrollbar py-1" style={{ maxHeight: '200px', overflowY: 'auto' }}>
-                              <div className="d-flex flex-column">
-                                {gabaritosFiltradosModal.map(g => {
-                                  const isSelected = formData.gabarito_id === g.id;
-                                  return (
-                                    <div key={g.id} className={`dropdown-item-pill ${isSelected ? 'selected' : ''}`} onClick={() => { setFormData({ ...formData, gabarito_id: g.id }); setBuscaGabaritoModal(`${g.referencia} - ${g.nome}`); setDropdownAberto(false); }}>
-                                      <div style={{ fontSize: '0.85rem' }}>{g.referencia}</div>
-                                      <div className={isSelected ? 'text-white-50' : 'text-muted'} style={{ fontSize: '0.7rem' }}>{g.nome}</div>
-                                    </div>
-                                  )
-                                })}
-                                {gabaritosFiltradosModal.length === 0 && <div className="p-2 text-muted small text-center">Nenhum encontrado.</div>}
+                          ) : (
+                            <SmartPopover isOpen={dropdownAberto} onClose={() => setDropdownAberto(false)} matchWidth={true} trigger={
+                              <div className="position-relative w-100">
+                                <i className="bi bi-search position-absolute text-muted" style={{ top: '50%', left: '12px', transform: 'translateY(-50%)' }}></i>
+                                <input type="text" className={`form-control shadow-sm border border-secondary border-opacity-25 rounded-3 alt-modal-gabarito-input ${dropdownAberto ? 'focus-active' : ''}`} style={{ paddingLeft: '35px', height: '42px', fontSize: '13.5px' }} placeholder="Escreva para buscar referência ou nome..." tabIndex={0} value={buscaGabaritoModal} onChange={e => { setBuscaGabaritoModal(e.target.value); setDropdownAberto(true); setShowStatusDropdown(false); setShowDatePicker(false); setFiltroRel({ ...filtroRel, gabaritoId: '' }); }} onFocus={() => { setDropdownAberto(true); }} />
                               </div>
-                            </div>
-                          </SmartPopover>
+                            }>
+                              <div className="bg-white border border-secondary border-opacity-25 rounded-3 shadow-lg custom-scrollbar py-1" style={{ maxHeight: '200px', overflowY: 'auto' }}>
+                                <div className="d-flex flex-column">
+                                  {gabaritosFiltradosModal.map(g => {
+                                    const isSelected = formData.gabarito_id === g.id;
+                                    return (
+                                      <div key={g.id} className={`dropdown-item-pill ${isSelected ? 'selected' : ''}`} onClick={() => { setFormData({ ...formData, gabarito_id: g.id }); setBuscaGabaritoModal(`${g.referencia} - ${g.nome}`); setDropdownAberto(false); }}>
+                                        <div style={{ fontSize: '0.85rem' }}>{g.referencia}</div>
+                                        <div className={isSelected ? 'text-white-50' : 'text-muted'} style={{ fontSize: '0.7rem' }}>{g.nome}</div>
+                                      </div>
+                                    )
+                                  })}
+                                  {gabaritosFiltradosModal.length === 0 && <div className="p-2 text-muted small text-center">Nenhum encontrado.</div>}
+                                </div>
+                              </div>
+                            </SmartPopover>
+                          )}
                         </div>
 
                         <div>
                           <label className="text-muted fw-bold mb-1" style={{ fontSize: '0.8rem' }}>Classificação Contábil da Alteração</label>
-                          <div className="row g-2">
-                            <div className="col-12 col-md-6">
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                            <div>
                               <div
+                                role="button"
+                                tabIndex={0}
+                                aria-pressed={formData.tipo_classificacao !== 'Manutenção'}
                                 onClick={() => setFormData({ ...formData, tipo_classificacao: 'Melhoria' })}
-                                className={`p-2 rounded-3 border d-flex align-items-center h-100 bg-white`}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Enter' || event.key === ' ') {
+                                    event.preventDefault();
+                                    setFormData({ ...formData, tipo_classificacao: 'Melhoria' });
+                                  }
+                                }}
+                                className={`alt-modal-classification-card rounded-3 border d-flex align-items-center h-100${formData.tipo_classificacao !== 'Manutenção' ? ' is-selected' : ''}`}
                                 style={{
-                                  cursor: 'pointer', transition: 'all 0.2s',
-                                  borderColor: formData.tipo_classificacao !== 'Manutenção' ? '#0d6efd' : 'rgba(108, 117, 125, 0.25)',
-                                  boxShadow: formData.tipo_classificacao !== 'Manutenção' ? '0 0 0 1px #0d6efd' : 'none',
-                                  backgroundColor: formData.tipo_classificacao !== 'Manutenção' ? '#eff6ff' : '#fff'
+                                  padding: '12px 14px',
+                                  cursor: 'pointer',
                                 }}
                               >
-                                <div className={`me-2 d-flex justify-content-center align-items-center rounded-circle flex-shrink-0`} style={{ width: '32px', height: '32px', backgroundColor: formData.tipo_classificacao !== 'Manutenção' ? '#0d6efd' : '#f8f9fa', color: formData.tipo_classificacao !== 'Manutenção' ? '#fff' : '#6c757d' }}>
+                                <div className="alt-modal-classification-icon me-2 d-flex justify-content-center align-items-center rounded-circle flex-shrink-0" style={{ width: '32px', height: '32px' }}>
                                   <i className="bi bi-graph-up-arrow" style={{ fontSize: '0.85rem' }}></i>
                                 </div>
                                 <div>
-                                  <div className={`fw-bold mb-0`} style={{ fontSize: '0.85rem', color: formData.tipo_classificacao !== 'Manutenção' ? '#0d6efd' : '#212529' }}>Melhoria</div>
-                                  <div className="text-muted" style={{ fontSize: '0.7rem', lineHeight: '1.1' }}>Capitalizado no Imobilizado - Aumenta vida útil.</div>
+                                  <div className="alt-modal-classification-title fw-bold mb-0" style={{ fontSize: '0.85rem' }}>Melhoria</div>
+                                  <div className="alt-modal-classification-description text-muted" style={{ fontSize: '0.7rem', lineHeight: '1.1' }}>Capitalizado no Imobilizado - Aumenta vida útil.</div>
                                 </div>
                               </div>
                             </div>
-                            <div className="col-12 col-md-6">
+                            <div>
                               <div
+                                role="button"
+                                tabIndex={0}
+                                aria-pressed={formData.tipo_classificacao === 'Manutenção'}
                                 onClick={() => setFormData({ ...formData, tipo_classificacao: 'Manutenção' })}
-                                className={`p-2 rounded-3 border d-flex align-items-center h-100 bg-white`}
+                                onKeyDown={(event) => {
+                                  if (event.key === 'Enter' || event.key === ' ') {
+                                    event.preventDefault();
+                                    setFormData({ ...formData, tipo_classificacao: 'Manutenção' });
+                                  }
+                                }}
+                                className={`alt-modal-classification-card rounded-3 border d-flex align-items-center h-100${formData.tipo_classificacao === 'Manutenção' ? ' is-selected' : ''}`}
                                 style={{
-                                  cursor: 'pointer', transition: 'all 0.2s',
-                                  borderColor: formData.tipo_classificacao === 'Manutenção' ? '#0d6efd' : 'rgba(108, 117, 125, 0.25)',
-                                  boxShadow: formData.tipo_classificacao === 'Manutenção' ? '0 0 0 1px #0d6efd' : 'none',
-                                  backgroundColor: formData.tipo_classificacao === 'Manutenção' ? '#eff6ff' : '#fff'
+                                  padding: '12px 14px',
+                                  cursor: 'pointer',
                                 }}
                               >
-                                <div className={`me-2 d-flex justify-content-center align-items-center rounded-circle flex-shrink-0`} style={{ width: '32px', height: '32px', backgroundColor: formData.tipo_classificacao === 'Manutenção' ? '#0d6efd' : '#f8f9fa', color: formData.tipo_classificacao === 'Manutenção' ? '#fff' : '#6c757d' }}>
+                                <div className="alt-modal-classification-icon me-2 d-flex justify-content-center align-items-center rounded-circle flex-shrink-0" style={{ width: '32px', height: '32px' }}>
                                   <i className="bi bi-tools" style={{ fontSize: '0.85rem' }}></i>
                                 </div>
                                 <div>
-                                  <div className={`fw-bold mb-0`} style={{ fontSize: '0.85rem', color: formData.tipo_classificacao === 'Manutenção' ? '#0d6efd' : '#212529' }}>Manutenção</div>
-                                  <div className="text-muted" style={{ fontSize: '0.7rem', lineHeight: '1.1' }}>Despesa padrão - Reparo para função original.</div>
+                                  <div className="alt-modal-classification-title fw-bold mb-0" style={{ fontSize: '0.85rem' }}>Manutenção</div>
+                                  <div className="alt-modal-classification-description text-muted" style={{ fontSize: '0.7rem', lineHeight: '1.1' }}>Despesa padrão - Reparo para função original.</div>
                                 </div>
                               </div>
                             </div>
                           </div>
+                          {gabaritoAlteracaoBloqueado && revisaoSugeridaNovaAlteracao && (
+                            <div key={formData.tipo_classificacao || 'Melhoria'} className="alt-modal-revision-suggestion" style={{ marginTop: '8px', color: '#64748b', fontSize: '12px' }}>
+                              Próxima revisão sugerida:{' '}
+                              <strong style={{ color: '#1d4ed8' }}>{revisaoSugeridaNovaAlteracao}</strong>
+                            </div>
+                          )}
                         </div>
 
-                        <div>
+                        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 }}>
                           <label className="text-muted fw-bold mb-1" style={{ fontSize: '0.8rem' }}>Descreva os detalhes e o motivo da manutenção/melhoria</label>
                           <textarea
-                            className="form-control shadow-sm border border-secondary border-opacity-25 rounded-3 p-2"
-                            style={{ transition: 'box-shadow 0.2s, border-color 0.2s', fontSize: '0.85rem' }}
+                            className="form-control shadow-sm border border-secondary border-opacity-25 rounded-3 p-2 alt-modal-description"
+                            style={{ fontSize: '0.85rem', flex: '1 1 auto', minHeight: '96px', resize: 'none' }}
                             rows={2}
                             placeholder="Ex: Reforço da solda no pino base..."
                             tabIndex={0}
                             value={formData.motivo || ''}
                             onChange={e => setFormData({ ...formData, motivo: e.target.value })}
-                            onFocus={(e) => { e.target.style.boxShadow = '0 0 0 2px rgba(13, 110, 253, 0.25)'; e.target.style.borderColor = '#0d6efd'; }}
-                            onBlur={(e) => { e.target.style.boxShadow = '0 .125rem .25rem rgba(0,0,0,.075)'; e.target.style.borderColor = 'rgba(108, 117, 125, 0.25)'; }}
                           ></textarea>
                         </div>
+                    </div>
 
-                        <div>
-                          <div className="row g-2">
-                            <div className="col-6">
-                              <label className="text-muted fw-bold mb-1" style={{ fontSize: '0.8rem' }}>Horas Investidas</label>
-                              <div className="flex items-center border border-gray-300 rounded-md shadow-sm overflow-hidden bg-white transition-all focus-within:ring-2 focus-within:ring-blue-500 focus-within:border-blue-500" style={{ height: '36px', display: 'flex', border: '1px solid rgba(108, 117, 125, 0.25)' }} onFocus={(e) => { e.currentTarget.style.boxShadow = '0 0 0 2px rgba(13, 110, 253, 0.25)'; e.currentTarget.style.borderColor = '#0d6efd'; }} onBlur={(e) => { e.currentTarget.style.boxShadow = '0 .125rem .25rem rgba(0,0,0,.075)'; e.currentTarget.style.borderColor = 'rgba(108, 117, 125, 0.25)'; }}>
-                                <input type="number" className="flex-1 border-none focus:ring-0 focus:outline-none p-2 text-sm bg-transparent" style={{ outline: 'none', boxShadow: 'none', border: 'none', width: '100%', flex: 1, padding: '0.5rem' }} tabIndex={0} placeholder="Ex: 5.5" value={formData.horasAlteracao || ''} onChange={e => setFormData({ ...formData, horasAlteracao: e.target.value })} />
-                                <span className="px-3 py-2 bg-gray-50 text-gray-500 text-sm font-medium border-l border-gray-200" style={{ backgroundColor: '#f8f9fa', borderLeft: '1px solid rgba(108, 117, 125, 0.25)', padding: '0 0.75rem', display: 'flex', alignItems: 'center', height: '100%' }}>h</span>
-                              </div>
-                            </div>
-                            <div className="col-6">
-                              <label className="text-muted fw-bold mb-1" style={{ fontSize: '0.8rem' }}>Custo Material/Transf.</label>
-                              <div className="flex items-center border border-gray-300 rounded-md shadow-sm overflow-hidden bg-white transition-all focus-within:ring-2 focus-within:ring-blue-500 focus-within:border-blue-500" style={{ height: '36px', display: 'flex', border: '1px solid rgba(108, 117, 125, 0.25)' }} onFocus={(e) => { e.currentTarget.style.boxShadow = '0 0 0 2px rgba(13, 110, 253, 0.25)'; e.currentTarget.style.borderColor = '#0d6efd'; }} onBlur={(e) => { e.currentTarget.style.boxShadow = '0 .125rem .25rem rgba(0,0,0,.075)'; e.currentTarget.style.borderColor = 'rgba(108, 117, 125, 0.25)'; }}>
-                                <span className="px-3 py-2 bg-gray-50 text-gray-500 text-sm font-medium border-r border-gray-200" style={{ backgroundColor: '#f8f9fa', borderRight: '1px solid rgba(108, 117, 125, 0.25)', padding: '0 0.75rem', display: 'flex', alignItems: 'center', height: '100%' }}>R$</span>
-                                <input type="number" className="flex-1 border-none focus:ring-0 focus:outline-none p-2 text-sm bg-transparent" style={{ outline: 'none', boxShadow: 'none', border: 'none', width: '100%', flex: 1, padding: '0.5rem' }} tabIndex={0} placeholder="Ex: 350.00" value={formData.mpCustoAlteracao || ''} onChange={e => setFormData({ ...formData, mpCustoAlteracao: e.target.value })} />
-                              </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', justifyContent: 'space-between', minWidth: 0 }}>
+                          <div>
+                            <label className="text-muted fw-bold mb-1" style={{ fontSize: '0.8rem', display: 'block' }}>Custo Material/Transf. (R$)</label>
+                            <div className="alt-modal-cost-field" style={{ height: '42px', display: 'flex', alignItems: 'center', borderRadius: '8px', overflow: 'hidden', background: '#ffffff' }}>
+                              <span className="alt-modal-cost-prefix" style={{ height: '100%', display: 'flex', alignItems: 'center', padding: '0 12px', background: '#f8fafc', borderRight: '1px solid rgba(108, 117, 125, 0.18)', fontSize: '0.85rem', fontWeight: 600 }}>R$</span>
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                className="form-control border-0 shadow-none"
+                                style={{ height: '100%', width: '100%', padding: '0 12px', fontSize: '13.5px' }}
+                                placeholder="Ex: 350.00"
+                                value={formData.mpCustoAlteracao || ''}
+                                onChange={e => setFormData({ ...formData, mpCustoAlteracao: e.target.value })}
+                              />
                             </div>
                           </div>
 
+                          <section className="alt-modal-hours-section" style={{ padding: '10px', border: '1px solid #e2e8f0', borderRadius: '12px', background: '#ffffff' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '12px', flexWrap: 'wrap' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#334155', fontSize: '0.76rem', fontWeight: 700, letterSpacing: '0.04em' }}>
+                                <i className="bi bi-stopwatch" style={{ color: '#2563eb', fontSize: '1rem' }}></i>
+                                APONTAMENTO DE HORAS
+                              </div>
+                              <span className={`alt-modal-hours-total${totalHorasRascunho > 0 ? ' is-positive' : ''}`}>
+                                Total: {totalHorasRascunho.toFixed(1)}h ({horasHHMM(totalHorasRascunho)})
+                              </span>
+                            </div>
+
+                            <div className="gabarito-alteracao-hours-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '12px' }}>
+                              {([
+                                { categoria: 'Projeto' as const, label: 'Projeto', icon: 'bi-rulers', color: '#1d4ed8', background: '#eff6ff', border: '#bfdbfe', total: horasRascunhoPorCategoria.Projeto },
+                                { categoria: 'Cadastro' as const, label: 'Cadastro', icon: 'bi-keyboard', color: '#475569', background: '#f8fafc', border: '#e2e8f0', total: horasRascunhoPorCategoria.Cadastro },
+                                { categoria: 'Montagem' as const, label: 'Montagem', icon: 'bi-fire', color: '#be123c', background: '#fff1f2', border: '#fecdd3', total: horasRascunhoPorCategoria.Montagem },
+                              ]).map(card => (
+                                <div
+                                  key={card.categoria}
+                                  className={`alt-modal-hours-card alt-modal-hours-card--${card.categoria.toLowerCase()}`}
+                                  role="group"
+                                  aria-label={`Apontamento de horas: ${card.label}`}
+                                  tabIndex={0}
+                                  onClick={() => abrirApontamentoRascunho(card.categoria)}
+                                  onKeyDown={(event) => {
+                                    if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+                                      event.preventDefault();
+                                      abrirApontamentoRascunho(card.categoria);
+                                    }
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '7px', color: card.color, fontSize: '0.82rem', fontWeight: 700 }}>
+                                    <i className={`bi ${card.icon}`}></i>
+                                    {card.label}
+                                  </div>
+                                  <div style={{ color: '#0f172a', fontSize: '16px', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                    {card.total.toFixed(1)}h <span style={{ color: '#64748b', fontWeight: 500 }}>({horasHHMM(card.total)})</span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="alt-modal-hours-action"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      abrirApontamentoRascunho(card.categoria);
+                                    }}
+                                  >
+                                    <i className="bi bi-plus-circle"></i>
+                                    Apontar
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </section>
+
                           {(() => {
-                            const horas = parseFloat(String(formData.horasAlteracao)) || 0;
-                            const mp = parseFloat(String(formData.mpCustoAlteracao)) || 0;
-                            const maoDeObra = horas * 60 * 1.4;
+                            const mp = parseDecimalSeguro(formData.mpCustoAlteracao);
+                            const maoDeObra = totalHorasRascunho * 60 * 1.4;
                             const total = maoDeObra + mp;
                             return (
-                              <div className="mt-2 p-3 rounded-3 border border-secondary border-opacity-25 shadow-sm" style={{ backgroundColor: '#f8fafc' }}>
-                                <div className="d-flex justify-content-between mb-1">
-                                  <span className="text-muted fw-bold" style={{ fontSize: '0.75rem' }}>Mão de Obra e Execução (60 * 1.4 * Horas):</span>
-                                  <span className="text-dark fw-bold" style={{ fontSize: '0.75rem' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(maoDeObra)}</span>
+                              <div className="alt-modal-estimate-card" style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', color: '#475569', fontSize: '12px', fontWeight: 600 }}>
+                                  <span>Mão de Obra e Execução (60 * 1.4 * Horas)</span>
+                                  <span style={{ color: '#0f172a', whiteSpace: 'nowrap' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(maoDeObra)}</span>
                                 </div>
-                                <div className="d-flex justify-content-between mb-1 pb-1 border-bottom">
-                                  <span className="text-muted fw-bold" style={{ fontSize: '0.75rem' }}>Custo MP + Transf.:</span>
-                                  <span className="text-dark fw-bold" style={{ fontSize: '0.75rem' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(mp)}</span>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', color: '#475569', fontSize: '12px', fontWeight: 600 }}>
+                                  <span>Custo MP + Transf.</span>
+                                  <span style={{ color: '#0f172a', whiteSpace: 'nowrap' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(mp)}</span>
                                 </div>
-                                <div className="d-flex justify-content-between align-items-center mt-1">
-                                  <span className="text-primary fw-bold text-uppercase" style={{ letterSpacing: '0.5px', fontSize: '0.75rem' }}>Custo Estimado da Alteração:</span>
-                                  <span className="text-primary fw-bold" style={{ fontSize: '1rem' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(total)}</span>
+                                <div style={{ borderTop: '1px solid #cbd5e1', paddingTop: '7px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+                                  <span style={{ color: '#1d4ed8', fontSize: '15px', fontWeight: 700 }}>CUSTO ESTIMADO DA ALTERAÇÃO</span>
+                                  <span key={total.toFixed(2)} className="alt-modal-estimate-value" style={{ color: '#1d4ed8', fontSize: '16px', fontWeight: 700, whiteSpace: 'nowrap' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(total)}</span>
                                 </div>
                               </div>
                             );
                           })()}
-                        </div>
-                      </div>
                     </div>
                   </div>
                 )}
 
-                {/* 2.5 MODAL: APONTAMENTO DE HORAS (PROJETO, CADASTRO, MONTAGEM) */}
-                {(modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_execucao') && itemSelecionado && (() => {
-                  const diasSelecionadosCount = dateRange?.from
-                    ? (dateRange.to
-                      ? Math.max(1, Math.round((new Date(dateRange.to).getTime() - new Date(dateRange.from).getTime()) / (1000 * 60 * 60 * 24)) + 1)
-                      : 1)
+                {/* 2.5 MODAL: APONTAMENTO DIRETO DE HORAS (PROJETO, CADASTRO, MONTAGEM) */}
+                {(modalAcao === 'horas_projeto' || modalAcao === 'horas_cadastro' || modalAcao === 'horas_montagem') && (modoRascunhoHoras || itemSelecionado) && (() => {
+                  const categoriaModal = getCategoriaDeAcaoHoras(modalAcao);
+                  const hProjAtual = modoRascunhoHoras ? Number(horasRascunho.Projeto || 0) : Number(itemSelecionado?.horasProjeto || 0);
+                  const hCadAtual = modoRascunhoHoras ? Number(horasRascunho.Cadastro || 0) : Number(itemSelecionado?.horasCadastro || 0);
+                  const hMontAtual = modoRascunhoHoras ? Number(horasRascunho.Montagem || 0) : Number(itemSelecionado?.horasMontagem || 0);
+                  const totalAcumulado = categoriaModal === 'Projeto' ? hProjAtual : categoriaModal === 'Cadastro' ? hCadAtual : hMontAtual;
+                  const totalGeralHoras = hProjAtual + hCadAtual + hMontAtual;
+                  const custoMaoObraCalc = totalGeralHoras * 60 * 1.4;
+                  const custoMatCalc = modoRascunhoHoras
+                    ? parseDecimalSeguro(formDataAlteracaoRascunho?.mpCustoAlteracao || 0)
+                    : Number(itemSelecionado?.custoTransformacao || 0);
+                  const valorTotalCalc = custoMaoObraCalc + custoMatCalc;
+
+                  const diasUteisSelecionadosCount = dateRange?.from
+                    ? eachDayOfInterval({ start: dateRange.from, end: dateRange.to || dateRange.from }).filter(day => !isWeekend(day)).length
                     : 0;
 
+                  const alternarEtapaHoras = (novaCat: 'Projeto' | 'Cadastro' | 'Montagem') => {
+                    const novaAcao = novaCat === 'Projeto' ? 'horas_projeto' : novaCat === 'Cadastro' ? 'horas_cadastro' : 'horas_montagem';
+                    setModalAcao(novaAcao);
+                    const valNovaCat = novaCat === 'Projeto' ? hProjAtual : novaCat === 'Cadastro' ? hCadAtual : hMontAtual;
+                    setDirectHoursInput(valNovaCat.toFixed(2));
+                  };
+
                   return (
-                    <div className="row g-3 g-md-4 align-items-stretch" style={{ minHeight: '440px' }}>
-                      {/* Lado Esquerdo: Abas + Calendário Turno Completo ou Formulário Manual */}
+                    <div className="row g-3 g-md-4 align-items-stretch app-hours-grid-row" style={{ minHeight: '400px' }}>
+                      {/* Lado Esquerdo: Abas Turno Completo / Somar Horas / Ajustar Saldo */}
                       <div className="col-12 col-md-7 border-end pe-md-4 d-flex flex-column">
                         <SlidingTabs
                           value={hoursTab}
-                          onChange={setHoursTab}
+                          onChange={(tab) => {
+                            setHoursTab(tab);
+                            if (tab === 'definir') {
+                              setDirectHoursInput(totalAcumulado.toFixed(2));
+                            }
+                          }}
                           fullWidth
-                          className="mb-3 flex-shrink-0"
+                          className="horas-modal-tabs mb-3 flex-shrink-0"
+                          transitionDuration="0.16s"
                           options={[
                             { value: 'auto', label: 'Turno Completo', icon: 'bi-calendar2-week' },
-                            { value: 'manual', label: 'Apontamento Manual', icon: 'bi-pencil-square' },
+                            { value: 'manual', label: 'Somar Horas', icon: 'bi-stopwatch' },
+                            { value: 'definir', label: 'Ajustar Saldo', icon: 'bi-sliders' },
                           ]}
                         />
 
@@ -3506,21 +5472,22 @@ export const Gabaritos = () => {
                                 startDate={dateRange?.from}
                                 endDate={dateRange?.to}
                                 onChange={setDateRange}
+                                className="horas-modal-calendar"
                               />
                             </div>
                             <button
                               type="button"
-                              className="btn btn-primary w-100 rounded-pill fw-bold shadow-sm py-2.5 mt-2 flex-shrink-0 d-flex align-items-center justify-content-center gap-2"
+                              className="btn btn-primary w-100 rounded-pill fw-bold shadow-sm py-2.5 mt-2 flex-shrink-0 d-flex align-items-center justify-content-center gap-2 horas-modal-primary-action"
                               onClick={() => void registrarTurnosCompletosGabarito()}
                               disabled={!dateRange?.from || savingBatch}
                               style={{ height: '46px', fontSize: '0.92rem' }}
                             >
                               <i className="bi bi-lightning-charge-fill"></i>
                               {savingBatch
-                                ? 'Registrando turnos...'
-                                : (diasSelecionadosCount > 0
-                                  ? `Preencher Dias Selecionados (${diasSelecionadosCount} ${diasSelecionadosCount === 1 ? 'dia' : 'dias'})`
-                                  : 'Preencher Dias Selecionados')}
+                                ? 'Atualizando saldo...'
+                                : (diasUteisSelecionadosCount > 0
+                                  ? `Somar ${diasUteisSelecionadosCount} ${diasUteisSelecionadosCount === 1 ? 'dia útil' : 'dias úteis'} (+${(diasUteisSelecionadosCount * 8.8).toFixed(1)}h)`
+                                  : 'Selecione os dias trabalhados')}
                             </button>
                           </div>
                         )}
@@ -3528,7 +5495,6 @@ export const Gabaritos = () => {
                         {hoursTab === 'manual' && (
                           <div className="bg-white border rounded-4 shadow-sm p-3 p-md-4 flex-grow-1 d-flex flex-column justify-content-between overflow-y-auto custom-scrollbar">
                             <div>
-                              {/* Atalhos Rápidos de Turno para Eliminar Espaço Vazio e Agilizar Lançamento */}
                               <div className="mb-3">
                                 <span className="text-muted fw-bold d-block mb-1.5" style={{ fontSize: '0.7rem', letterSpacing: '0.5px' }}>
                                   ATALHO RÁPIDO DE TURNO
@@ -3536,208 +5502,249 @@ export const Gabaritos = () => {
                                 <div className="d-flex gap-2 flex-wrap">
                                   <button
                                     type="button"
-                                    className="btn btn-sm btn-light border rounded-pill text-secondary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1.5 shadow-none"
+                                    className="btn btn-sm btn-light border rounded-pill text-secondary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1.5 shadow-none horas-modal-utility-action"
                                     style={{ fontSize: '0.78rem' }}
                                     onClick={() => {
-                                      setFormData((curr: any) => ({ ...curr, horaInicio: '07:10', horaFim: '11:40', obsApt: curr.obsApt || 'Turno Manhã' }));
+                                      setFormData((curr: any) => ({ ...curr, horaInicio: '07:10', horaFim: '11:40' }));
                                     }}
                                   >
-                                    <span>☀️</span> Turno Manhã <span className="text-muted fw-normal">(07:10 às 11:40)</span>
+                                    <span>☀️</span> Turno Manhã <span className="text-muted fw-normal">(07:10 às 11:40 · 4,5h)</span>
                                   </button>
                                   <button
                                     type="button"
-                                    className="btn btn-sm btn-light border rounded-pill text-secondary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1.5 shadow-none"
+                                    className="btn btn-sm btn-light border rounded-pill text-secondary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1.5 shadow-none horas-modal-utility-action"
                                     style={{ fontSize: '0.78rem' }}
                                     onClick={() => {
-                                      setFormData((curr: any) => ({ ...curr, horaInicio: '12:50', horaFim: '17:08', obsApt: curr.obsApt || 'Turno Tarde' }));
+                                      setFormData((curr: any) => ({ ...curr, horaInicio: '12:50', horaFim: '17:08' }));
                                     }}
                                   >
-                                    <span>⛅</span> Turno Tarde <span className="text-muted fw-normal">(12:50 às 17:08)</span>
+                                    <span>⛅</span> Turno Tarde <span className="text-muted fw-normal">(12:50 às 17:08 · 4,3h)</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-light border rounded-pill text-secondary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1.5 shadow-none horas-modal-utility-action"
+                                    style={{ fontSize: '0.78rem' }}
+                                    onClick={() => {
+                                      void atualizarHorasGabaritoDireto('somar', 8.8, `+8,8h (1 dia útil completo) somadas em ${categoriaModal}!`);
+                                    }}
+                                    disabled={savingBatch}
+                                  >
+                                    <span>⚡</span> +1 Dia Útil <span className="text-muted fw-normal">(+8,8h)</span>
                                   </button>
                                 </div>
                               </div>
 
                               <div className="row g-3 mb-3 align-items-end">
-                                <div className="col-12 col-md-4">
-                                  <label className="text-muted fw-bold mb-2 text-truncate" style={{ fontSize: '0.7rem', letterSpacing: '0.5px', display: 'block' }}>DATA</label>
-                                  <div
-                                    className="bg-white border rounded-pill shadow-sm d-flex align-items-center px-2 transition-all hover-border-primary cursor-pointer w-100"
-                                    style={{ height: '48px' }}
-                                  >
-                                    <DatePicker
-                                      id="input-data-apt"
-                                      selected={formData.dataApt ? new Date(formData.dataApt + 'T00:00:00') : null}
-                                      onChange={(date: Date | null) => {
-                                        const dateStr = date ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` : '';
-                                        setFormData((current: any) => ({ ...current, dataApt: dateStr }));
-                                      }}
-                                      locale={ptBR}
-                                      dateFormat="dd/MM/yyyy"
-                                      customInput={<input className="border-0 bg-transparent flex-grow-1 shadow-none outline-none fw-bold text-dark cursor-pointer h-100 p-0 m-0 text-center w-100" style={{ outline: 'none', minWidth: '0', fontSize: '0.85rem', lineHeight: 'normal' }} />}
-                                      wrapperClassName="flex-grow-1 h-100 d-flex align-items-center"
-                                      calendarClassName="airbnb-date-picker"
-                                      renderCustomHeader={renderAirbnbCalendarHeader}
-                                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('input-hora-inicio-h')?.focus(); } }}
-                                      tabIndex={1}
-                                      autoComplete="off"
-                                      portalId="root"
-                                    />
-                                    <i className="bi bi-calendar3 text-primary ms-1 pointer-events-none" style={{ fontSize: '0.9rem' }}></i>
-                                  </div>
-                                </div>
                                 <IsolatedTimeInput
-                                  label="INÍCIO"
+                                  label="HORA INÍCIO"
                                   inputId="input-hora-inicio"
                                   value={formData.horaInicio}
                                   onChange={(val: string) => setFormData((current: any) => ({ ...current, horaInicio: val }))}
-                                  tabIndex={2}
+                                  tabIndex={1}
                                   nextFocusId="input-hora-fim-h"
                                 />
                                 <IsolatedTimeInput
-                                  label="FIM"
+                                  label="HORA FIM"
                                   inputId="input-hora-fim"
                                   value={formData.horaFim}
                                   onChange={(val: string) => setFormData((current: any) => ({ ...current, horaFim: val }))}
-                                  tabIndex={3}
-                                  nextFocusId="input-obs-apt"
+                                  tabIndex={2}
+                                  nextFocusId="btn-salvar-apt"
                                 />
                               </div>
 
-                              <div className="mb-3">
-                                <div className="d-flex justify-content-between align-items-end mb-2">
-                                  <label className="text-muted fw-bold mb-0" style={{ fontSize: '0.7rem', letterSpacing: '0.5px' }}>OBSERVAÇÃO (OPCIONAL)</label>
-                                  <span className="text-muted fw-bold" style={{ fontSize: '0.75rem' }}>Tempo: <strong className="text-primary fs-6">{horasHHMM(calcularHoras(formData.horaInicio, formData.horaFim))}</strong></span>
+                              <div className="p-3 rounded-3 border d-flex justify-content-between align-items-center" style={{ backgroundColor: '#f8fafc', borderColor: '#e2e8f0' }}>
+                                <div>
+                                  <span className="text-muted fw-bold d-block" style={{ fontSize: '0.7rem', letterSpacing: '0.4px' }}>HORAS A SOMAR EM {categoriaModal.toUpperCase()}</span>
+                                  <span className="text-muted" style={{ fontSize: '0.78rem' }}>O valor calculado será adicionado diretamente ao saldo da etapa.</span>
                                 </div>
-                                <input
-                                  id="input-obs-apt"
-                                  type="text"
-                                  className="form-control rounded-pill shadow-sm border-secondary border-opacity-25 px-4"
-                                  style={{ height: '48px', fontSize: '0.9rem' }}
-                                  value={formData.obsApt || ''}
-                                  onChange={e => setFormData((current: any) => ({ ...current, obsApt: e.target.value }))}
-                                  placeholder="Ex: Usinagem de guias, furação, testes..."
-                                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('btn-salvar-apt')?.click(); } }}
-                                  tabIndex={4}
-                                />
+                                <span className="fw-bold text-primary fs-5 tabular-nums ms-3 text-nowrap">
+                                  +{calcularHoras(formData.horaInicio, formData.horaFim).toFixed(2)}h ({horasHHMM(calcularHoras(formData.horaInicio, formData.horaFim))})
+                                </span>
                               </div>
                             </div>
 
                             <button
                               id="btn-salvar-apt"
-                              tabIndex={5}
-                              className="btn btn-primary rounded-pill fw-bold shadow-sm transition-all w-100 flex-shrink-0 mt-3"
-                              style={{ height: '48px', fontSize: '1rem' }}
+                              type="button"
+                              tabIndex={3}
+                              disabled={savingBatch}
+                              className="btn btn-primary rounded-pill fw-bold shadow-sm transition-all w-100 flex-shrink-0 mt-3 horas-modal-primary-action"
+                              style={{ height: '48px', fontSize: '0.96rem' }}
                               onClick={() => void saveSession()}
                             >
-                              <i className="bi bi-check2-circle me-2"></i> Salvar Sessão
+                              <i className="bi bi-plus-circle me-2"></i>
+                              {savingBatch ? 'Salvando horas...' : `Somar Horas em ${categoriaModal}`}
                             </button>
                           </div>
                         )}
+
+                        {hoursTab === 'definir' && (
+                          <form
+                            onSubmit={salvarSaldoDiretoGabarito}
+                            className="bg-white border rounded-4 shadow-sm p-3 p-md-4 flex-grow-1 d-flex flex-column justify-content-between"
+                          >
+                            <div className="d-flex flex-column gap-3">
+                              <div>
+                                <span className="text-muted fw-bold d-block mb-1" style={{ fontSize: '0.72rem', letterSpacing: '0.5px', textTransform: 'uppercase' }}>
+                                  Definir Saldo Total de {categoriaModal} (Horas Decimais)
+                                </span>
+                                <p className="text-muted mb-2" style={{ fontSize: '0.8rem' }}>
+                                  Use este campo para corrigir, zerar ou definir diretamente o total acumulado desta etapa no banco de dados.
+                                </p>
+                                <div className="input-group">
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    min="0"
+                                    className="form-control fw-bold tabular-nums shadow-none horas-modal-focused-input"
+                                    style={{ height: '48px', fontSize: '1.1rem', borderRadius: '12px 0 0 12px', borderColor: '#cbd5e1' }}
+                                    value={directHoursInput}
+                                    onChange={(e) => setDirectHoursInput(e.target.value)}
+                                    placeholder="0.00"
+                                  />
+                                  <span
+                                    className="input-group-text fw-bold text-secondary"
+                                    style={{ backgroundColor: '#f8fafc', borderColor: '#cbd5e1', borderRadius: '0 12px 12px 0' }}
+                                  >
+                                    horas ({horasHHMM(Number(String(directHoursInput).replace(',', '.')) || 0)})
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="d-flex justify-content-start">
+                                <button
+                                  type="button"
+                                  className="btn btn-sm rounded-pill horas-modal-zero-button"
+                                  style={{
+                                    height: '32px',
+                                    padding: '0 12px',
+                                    border: '1px solid #e2e8f0',
+                                    background: '#f8fafc',
+                                    color: '#475569',
+                                    fontSize: '0.76rem',
+                                    fontWeight: 600,
+                                  }}
+                                  onClick={() => setDirectHoursInput('0.00')}
+                                >
+                                  <i className="bi bi-arrow-counterclockwise me-1"></i>
+                                  Zerar (0h)
+                                </button>
+                              </div>
+                            </div>
+
+                            <button
+                              type="submit"
+                              disabled={savingBatch}
+                              className="btn btn-primary rounded-pill fw-bold shadow-sm transition-all w-100 flex-shrink-0 mt-3 horas-modal-primary-action"
+                              style={{ height: '48px', fontSize: '0.96rem' }}
+                            >
+                              <i className="bi bi-check2-circle me-2"></i>
+                              {savingBatch ? 'Atualizando saldo...' : `Salvar Saldo de ${categoriaModal}`}
+                            </button>
+                          </form>
+                        )}
                       </div>
 
-                      {/* Lado Direito: Total Acumulado + Card de Sessões Anteriores que preenche todo o espaço vertical */}
-                      <div className="col-12 col-md-5 ps-md-2 d-flex flex-column min-w-0">
-                        {/* Card de Total Acumulado Padronizado */}
-                        <div className="bg-white border rounded-4 p-3 d-flex justify-content-between align-items-center shadow-sm mb-3 flex-shrink-0">
+                      {/* Lado Direito: Resumo das 3 Etapas + Impacto Financeiro em Tempo Real */}
+                      <div className="col-12 col-md-5 ps-md-2 d-flex flex-column justify-content-between gap-3 min-w-0">
+                        <div className="bg-white border rounded-4 p-3 d-flex justify-content-between align-items-center shadow-sm flex-shrink-0">
                           <div>
                             <span className="text-muted fw-bold d-block text-uppercase" style={{ fontSize: '0.72rem', letterSpacing: '0.5px' }}>
-                              Total Acumulado ({modalAcao === 'horas_projeto' ? 'Projeto' : modalAcao === 'horas_cadastro' ? 'Cadastro' : 'Montagem'})
+                              Saldo da Etapa ({categoriaModal})
                             </span>
-                            <span className="text-dark fw-bold fs-4">
-                              {horasHHMM(Number((modalAcao === 'horas_projeto' ? itemSelecionado.horasProjeto : modalAcao === 'horas_cadastro' ? itemSelecionado.horasCadastro : itemSelecionado.horasExecucao) || 0))}
-                            </span>
+                            <div className="d-flex align-items-baseline gap-2 mt-0.5">
+                              <span key={`${categoriaModal}-${totalAcumulado.toFixed(2)}`} className="text-dark fw-bold fs-4 tabular-nums horas-modal-reactive-value">
+                                {totalAcumulado.toFixed(1)}h
+                              </span>
+                              <span className="text-muted fw-semibold tabular-nums" style={{ fontSize: '0.85rem' }}>
+                                ({horasHHMM(totalAcumulado)})
+                              </span>
+                            </div>
                           </div>
                           <div className="bg-light rounded-circle d-flex align-items-center justify-content-center shadow-sm border border-secondary border-opacity-10" style={{ width: '48px', height: '48px' }}>
-                            <i className={`bi fs-4 ${modalAcao === 'horas_projeto' ? 'bi-rulers text-primary' :
+                            <i key={`${categoriaModal}-${totalAcumulado.toFixed(2)}`} className={`bi fs-4 horas-modal-reactive-icon ${modalAcao === 'horas_projeto' ? 'bi-rulers text-primary' :
                               modalAcao === 'horas_cadastro' ? 'bi-keyboard text-secondary' :
                                 'bi-fire text-danger'
                               }`}></i>
                           </div>
                         </div>
 
-                        {/* Card de Sessões Anteriores que Preenche todo o restante */}
-                        <div className="bg-white border rounded-4 shadow-sm p-3 flex-grow-1 d-flex flex-column overflow-hidden min-h-0" style={{ minHeight: '280px' }}>
-                          <div className="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom flex-shrink-0">
-                            <div className="d-flex align-items-center gap-2">
-                              <i className="bi bi-clock-history text-primary"></i>
-                              <span className="fw-bold text-secondary text-uppercase" style={{ fontSize: '0.75rem', letterSpacing: '0.5px' }}>Sessões Anteriores</span>
+                        {/* Seletor Rápido das 3 Etapas */}
+                        <div className="bg-white border rounded-4 shadow-sm p-3 d-flex flex-column gap-2 flex-grow-1 justify-content-between">
+                          <div>
+                            <div className="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom">
+                              <span className="fw-bold text-secondary text-uppercase" style={{ fontSize: '0.74rem', letterSpacing: '0.5px' }}>
+                                <i className="bi bi-layers me-1.5 text-primary"></i>Distribuição por Etapa
+                              </span>
+                              <span className={`badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25 rounded-pill px-2.5 py-1 fw-bold tabular-nums horas-modal-total-pill${totalGeralHoras > 0 ? ' is-positive' : ''}`} style={{ fontSize: '0.72rem' }}>
+                                Total: {totalGeralHoras.toFixed(1)}h ({horasHHMM(totalGeralHoras)})
+                              </span>
                             </div>
-                            <span className="badge bg-light text-secondary border rounded-pill px-2.5 py-1 fw-bold" style={{ fontSize: '0.7rem' }}>
-                              {sprints.length} {sprints.length === 1 ? 'registro' : 'registros'}
-                            </span>
+
+                            <div className="d-flex flex-column gap-2 mt-2">
+                              {([
+                                { cat: 'Projeto' as const, label: 'Projeto', icon: 'bi-rulers', horas: hProjAtual, accent: '#2563eb' },
+                                { cat: 'Cadastro' as const, label: 'Cadastro', icon: 'bi-keyboard', horas: hCadAtual, accent: '#475569' },
+                                { cat: 'Montagem' as const, label: 'Montagem', icon: 'bi-fire', horas: hMontAtual, accent: '#dc2626' },
+                              ]).map((etapa) => {
+                                const ativa = categoriaModal === etapa.cat;
+                                return (
+                                  <button
+                                    key={etapa.cat}
+                                    type="button"
+                                    className={`horas-modal-stage-row horas-modal-stage-row--${etapa.cat.toLowerCase()}${ativa ? ' is-active' : ''}`}
+                                    onClick={() => alternarEtapaHoras(etapa.cat)}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      padding: '10px 12px',
+                                      borderRadius: '10px',
+                                      cursor: 'pointer',
+                                      textAlign: 'left',
+                                    }}
+                                  >
+                                    <div className="d-flex align-items-center gap-2">
+                                      <i className={`bi ${etapa.icon}`} style={{ color: etapa.accent, fontSize: '0.95rem' }}></i>
+                                      <span style={{ fontWeight: 700, fontSize: '0.84rem', color: '#0f172a' }}>{etapa.label}</span>
+                                      {ativa && (
+                                        <span className="horas-modal-stage-badge" style={{ fontSize: '0.66rem', fontWeight: 700, padding: '1px 6px', borderRadius: '999px', backgroundColor: etapa.accent, color: '#ffffff' }}>
+                                          Ativa
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="tabular-nums fw-bold" style={{ fontSize: '0.88rem', color: '#0f172a' }}>
+                                      {etapa.horas.toFixed(1)}h <span className="text-muted fw-normal" style={{ fontSize: '0.76rem' }}>({horasHHMM(etapa.horas)})</span>
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
 
-                          {/* Lista com scroll interno fino dentro do card */}
-                          <div
-                            className="app-hours-history-scroll custom-scrollbar flex-grow-1 overflow-y-auto pe-1 d-flex flex-column gap-2"
-                            style={{ maxHeight: '360px' }}
-                          >
-                            {(() => {
-                              if (sprints.length === 0) return (
-                                <div className="text-muted small text-center py-5 d-flex flex-column align-items-center justify-content-center flex-grow-1">
-                                  <i className="bi bi-inbox fs-2 mb-2 text-secondary opacity-50"></i>
-                                  Nenhuma sessão registrada para esta etapa.
-                                </div>
-                              );
-
-                              const groupedSprints = sprints.reduce((acc, curr) => {
-                                const rawDate = curr.data_apontamento ? curr.data_apontamento.split('T')[0] : '1970-01-01';
-                                if (!acc[rawDate]) acc[rawDate] = [];
-                                acc[rawDate].push(curr);
-                                return acc;
-                              }, {} as Record<string, any[]>);
-
-                              return Object.keys(groupedSprints).sort((a, b) => a < b ? 1 : -1).map(dateStr => {
-                                const daySprints = groupedSprints[dateStr];
-                                const parts = dateStr.split('-');
-                                const formattedDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : 'Sem Data';
-                                return (
-                                  <div key={dateStr} className="d-flex flex-column gap-1">
-                                    <div className="text-muted fw-bold ps-1" style={{ fontSize: '0.7rem', letterSpacing: '0.5px' }}>{formattedDate}</div>
-                                    <div className="bg-light border rounded-3 shadow-none overflow-hidden d-flex flex-column">
-                                      {daySprints.map((s: any, index: number) => {
-                                        const startTime = s.hora_inicio || '--:--';
-                                        const endTime = s.hora_fim || '--:--';
-                                        const formattedStart = startTime.includes('T') ? startTime.split('T')[1].substring(0, 5) : (startTime.length > 5 ? startTime.slice(0, 5) : startTime);
-                                        const formattedEnd = endTime.includes('T') ? endTime.split('T')[1].substring(0, 5) : (endTime.length > 5 ? endTime.slice(0, 5) : endTime);
-                                        const isEditing = String(editingSprintId) === String(s.id);
-
-                                        return (
-                                          <div key={s.id} className={`d-flex flex-column px-3 py-2 transition-colors ${index < daySprints.length - 1 ? 'border-bottom border-secondary border-opacity-10' : ''} ${isEditing ? 'bg-white' : 'hover-bg-white'}`}>
-                                            {isEditing ? (
-                                              <div className="d-flex flex-column gap-2 py-1">
-                                                <div className="d-flex gap-2 align-items-center">
-                                                  <input type="time" className="form-control form-control-sm border-secondary border-opacity-25 fw-bold text-center" style={{ width: '85px' }} value={editingSprintData.horaInicio || ''} onChange={e => setEditingSprintData({ ...editingSprintData, horaInicio: e.target.value })} />
-                                                  <span className="text-muted" style={{ fontSize: '0.8rem' }}>às</span>
-                                                  <input type="time" className="form-control form-control-sm border-secondary border-opacity-25 fw-bold text-center" style={{ width: '85px' }} value={editingSprintData.horaFim || ''} onChange={e => setEditingSprintData({ ...editingSprintData, horaFim: e.target.value })} />
-                                                </div>
-                                                <div className="d-flex gap-2">
-                                                  <input type="text" className="form-control form-control-sm border-secondary border-opacity-25 flex-grow-1" placeholder="Observação..." value={editingSprintData.observacao || ''} onChange={e => setEditingSprintData({ ...editingSprintData, observacao: e.target.value })} />
-                                                  <button className="btn btn-sm btn-primary py-0 px-2" onClick={() => void handleSalvarEdicaoSprint()} title="Salvar"><i className="bi bi-check2"></i></button>
-                                                  <button className="btn btn-sm btn-outline-secondary py-0 px-2 bg-white" onClick={() => setEditingSprintId(null)} title="Cancelar"><i className="bi bi-x"></i></button>
-                                                </div>
-                                              </div>
-                                            ) : (
-                                              <div className="d-flex justify-content-between align-items-center">
-                                                <div className="d-flex flex-column">
-                                                  <span className="fw-bold text-secondary" style={{ fontSize: '0.75rem' }}>{formattedStart} às {formattedEnd}</span>
-                                                  <span className="text-muted" style={{ fontSize: '0.65rem' }}>{s.observacao || 'Sem observação'}</span>
-                                                </div>
-                                                <div className="d-flex align-items-center gap-2">
-                                                  <span className="fw-bold text-primary me-2" style={{ fontSize: '0.75rem' }}>{horasHHMM(Number(s.horas))}</span>
-                                                  <button className="btn btn-sm p-1 text-secondary hover-text-primary border-0 bg-transparent transition-colors" onClick={() => { setEditingSprintId(s.id); setEditingSprintData({ horaInicio: formattedStart, horaFim: formattedEnd, observacao: s.observacao || '' }); }} title="Editar Sessão"><i className="bi bi-pencil"></i></button>
-                                                  <button className="btn btn-sm p-1 text-secondary hover-text-danger border-0 bg-transparent transition-colors" onClick={() => void handleExcluirSprint(s.id)} title="Excluir Sessão"><i className="bi bi-trash"></i></button>
-                                                </div>
-                                              </div>
-                                            )}
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                );
-                              });
-                            })()}
+                          {/* Card de Impacto Financeiro */}
+                          <div style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <div className="d-flex justify-content-between align-items-center" style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 600 }}>
+                              <span>Mão de Obra (R$ 84/h):</span>
+                              <span className="tabular-nums fw-bold text-dark">
+                                {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(custoMaoObraCalc)}
+                              </span>
+                            </div>
+                            <div className="d-flex justify-content-between align-items-center" style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 600 }}>
+                              <span>MP + Transformação:</span>
+                              <span className="tabular-nums fw-bold text-dark">
+                                {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(custoMatCalc)}
+                              </span>
+                            </div>
+                            <div className="d-flex justify-content-between align-items-center pt-2 border-top" style={{ borderColor: '#cbd5e1' }}>
+                              <span style={{ fontSize: '0.78rem', fontWeight: 800, color: '#15803d', textTransform: 'uppercase' }}>
+                                {modoRascunhoHoras ? 'Custo da Alteração:' : 'Valor Total Base:'}
+                              </span>
+                              <span key={valorTotalCalc.toFixed(2)} className="tabular-nums horas-modal-reactive-cost" style={{ fontSize: '0.96rem', fontWeight: 800, color: '#15803d' }}>
+                                {new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(valorTotalCalc)}
+                              </span>
+                            </div>
                           </div>
                         </div>
                       </div>
@@ -3757,94 +5764,251 @@ export const Gabaritos = () => {
                       }
                       .cursor-pointer { cursor: pointer; }
                       .hover-border-primary:hover { border-color: #0d6efd !important; }
-                      .hover-bg-white:hover { background-color: #ffffff !important; }
-                      .group:hover .hover-opacity-100, .group:hover button { opacity: 1 !important; }
-                      .border-dashed { border-style: dashed !important; }
                     `}} />
                     </div>
                   );
                 })()}
 
                 {/* 5. MODAL: DETALHES DE CUSTOS */}
-                {modalAcao === 'detalhes' && itemSelecionado && (
-                  <div className="row g-2.5 align-items-stretch">
-                    <div className="col-md-6">
-                      <div className="bg-white p-3 rounded-4 border shadow-xs h-100 d-flex flex-column justify-content-between">
-                        <div>
-                          <h6 className="fw-bold text-secondary mb-2 small text-uppercase d-flex align-items-center gap-2" style={{ letterSpacing: '0.04em', fontSize: '0.74rem' }}>
-                            <i className="bi bi-box-seam text-primary"></i>Especificações Físicas
+                {modalAcao === 'detalhes' && itemSelecionado && (() => {
+                  const horasProjeto = Number(itemSelecionado.horasProjeto || 0);
+                  const horasCadastro = Number(itemSelecionado.horasCadastro || 0);
+                  const horasMontagem = Number(itemSelecionado.horasMontagem || 0);
+                  const totalHoras = horasProjeto + horasCadastro + horasMontagem;
+                  const custoHoras = totalHoras * 84;
+                  const custoMP = Number(itemSelecionado.custoTransformacao || 0);
+                  const custoMelhorias = Number(itemSelecionado.custo_alteracoes_total || 0);
+                  const custoManutencoes = Number(itemSelecionado.custo_manutencoes_total || 0);
+                  const valorTotalImobilizado = custoMP + custoHoras + custoMelhorias;
+                  const codigosContabeis = parseCodigosContabeis(itemSelecionado.codigoContabil);
+                  const aplicacaoTexto = [
+                    itemSelecionado.conjunto?.trim(),
+                    itemSelecionado.refConjunto?.trim() ? `Ref: ${itemSelecionado.refConjunto.trim()}` : '',
+                  ].filter(Boolean).join(' · ');
+                  const formatarMoeda = (valor: number) =>
+                    new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(valor);
+
+                  return (
+                    <div className="row g-3 align-items-stretch">
+                      <div className="col-md-6">
+                        <div
+                          style={{
+                            background: '#ffffff',
+                            border: '1px solid #e2e8f0',
+                            borderRadius: '14px',
+                            padding: '16px 18px',
+                            height: '100%',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'space-between',
+                            boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+                          }}
+                        >
+                          <h6
+                            className="fw-bold mb-3 text-uppercase d-flex align-items-center gap-2"
+                            style={{ letterSpacing: '0.04em', fontSize: '0.74rem', color: '#475569' }}
+                          >
+                            <i className="bi bi-box-seam" style={{ color: '#2563eb', fontSize: '0.9rem' }}></i>
+                            <span>Especificações do Dispositivo</span>
                           </h6>
-                          <div className="d-flex justify-content-between align-items-center py-1 border-bottom">
-                            <span className="text-muted fw-semibold" style={{ fontSize: '0.84rem' }}>Tamanho do Gabarito:</span>
-                            <span className="badge bg-dark rounded-pill px-3 py-1" style={{ fontSize: '0.80rem', fontWeight: 700 }}>{itemSelecionado.tamanho}</span>
-                          </div>
-                        </div>
-                        <div className="d-flex justify-content-between align-items-center pt-2">
-                          <span className="text-muted fw-semibold" style={{ fontSize: '0.84rem' }}>Dispositivos Produzidos (QTD):</span>
-                          <span className="text-dark fw-bold" style={{ fontSize: '0.92rem' }}>{itemSelecionado.qtd} un</span>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="col-md-6">
-                      <div className="bg-white p-3 rounded-4 border shadow-xs h-100 d-flex flex-column justify-content-between">
-                        <h6 className="fw-bold text-secondary mb-2 small text-uppercase d-flex align-items-center gap-2" style={{ letterSpacing: '0.04em', fontSize: '0.74rem' }}>
-                          <i className="bi bi-stopwatch text-warning"></i>Tempo de Execução e Horas
-                        </h6>
-                        <div className="d-flex flex-column gap-1">
-                          <div className="d-flex justify-content-between align-items-center py-0.5 border-bottom">
-                            <span className="text-muted fw-semibold" style={{ fontSize: '0.80rem' }}>Horas de Projeto:</span>
-                            <span className="text-dark fw-bold" style={{ fontSize: '0.84rem' }}>{Number(itemSelecionado.horasProjeto || 0).toFixed(1)} h</span>
-                          </div>
-                          <div className="d-flex justify-content-between align-items-center py-0.5 border-bottom">
-                            <span className="text-muted fw-semibold" style={{ fontSize: '0.80rem' }}>Horas de Cadastro:</span>
-                            <span className="text-dark fw-bold" style={{ fontSize: '0.84rem' }}>{Number(itemSelecionado.horasCadastro || 0).toFixed(1)} h</span>
-                          </div>
-                          <div className="d-flex justify-content-between align-items-center py-0.5 border-bottom">
-                            <span className="text-muted fw-semibold" style={{ fontSize: '0.80rem' }}>Horas de Montagem:</span>
-                            <span className="text-dark fw-bold" style={{ fontSize: '0.84rem' }}>{Number(itemSelecionado.horasExecucao || 0).toFixed(1)} h</span>
-                          </div>
-                          <div className="d-flex justify-content-between align-items-center py-0.5 border-bottom">
-                            <span className="text-primary fw-bold" style={{ fontSize: '0.80rem' }}>Total de Horas:</span>
-                            <span className="text-primary fw-bold" style={{ fontSize: '0.88rem' }}>{((itemSelecionado.horasProjeto || 0) + (itemSelecionado.horasCadastro || 0) + (itemSelecionado.horasExecucao || 0)).toFixed(1)} h</span>
-                          </div>
-                          <div className="d-flex justify-content-between align-items-center pt-1">
-                            <span className="text-muted fw-semibold" style={{ fontSize: '0.80rem' }}>Custo Horas <small className="opacity-75">(60 * 1.4 * H)</small>:</span>
-                            <span className="text-dark fw-bold" style={{ fontSize: '0.88rem' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(itemSelecionado.custoExecucao || 0)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                    <div className="col-12">
-                      <div className="bg-white p-3 rounded-4 border shadow-xs border-start border-4 border-info">
-                        <h6 className="fw-bold text-secondary mb-2 small text-uppercase d-flex align-items-center gap-2" style={{ letterSpacing: '0.04em', fontSize: '0.74rem' }}>
-                          <i className="bi bi-cash-coin text-success"></i>Composição do Valor Total do Imobilizado
-                        </h6>
-                        <div className="d-flex flex-column gap-1">
-                          <div className="d-flex justify-content-between align-items-center py-0.5 border-bottom border-light">
-                            <span className="text-muted fw-semibold" style={{ fontSize: '0.84rem' }}>MP + Custo de Transformação:</span>
-                            <span className="text-dark fw-bold" style={{ fontSize: '0.90rem' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(itemSelecionado.custoTransformacao || 0)}</span>
-                          </div>
-                          <div className="d-flex justify-content-between align-items-center py-0.5 border-bottom border-light">
-                            <span className="text-muted fw-semibold" style={{ fontSize: '0.84rem' }}>Média de Projeto e Execução <span className="opacity-50 small fw-normal">(60 * 1.4 * H)</span>:</span>
-                            <span className="text-dark fw-bold" style={{ fontSize: '0.90rem' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(itemSelecionado.custoExecucao || 0)}</span>
-                          </div>
-                          <div className="d-flex justify-content-between align-items-center py-0.5 border-bottom border-light">
-                            <span className="text-muted fw-semibold" style={{ fontSize: '0.84rem' }}>Total Investido em Melhorias:</span>
-                            <span className="text-success fw-bold" style={{ fontSize: '0.90rem' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(itemSelecionado.custo_alteracoes_total || 0)}</span>
-                          </div>
-                          <div className="d-flex justify-content-between align-items-center py-0.5 border-bottom border-light">
-                            <span className="text-muted fw-semibold" style={{ fontSize: '0.84rem' }}>Total Gasto em Manutenções <span className="opacity-50 small fw-normal">(Não Capitalizado)</span>:</span>
-                            <span className="text-danger fw-bold" style={{ fontSize: '0.90rem' }}>{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(itemSelecionado.custo_manutencoes_total || 0)}</span>
-                          </div>
-                          <div className="d-flex justify-content-between align-items-center mt-2 pt-1.5 border-top border-2">
-                            <span className="text-dark fw-bold text-uppercase" style={{ fontSize: '0.90rem', letterSpacing: '0.02em' }}>Valor Total Lançado:</span>
-                            <span className="text-primary fw-bolder fs-4">{new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format((itemSelecionado.custo_base_total || 0) + (itemSelecionado.custo_alteracoes_total || 0))}</span>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', flex: 1, justifyContent: 'space-between' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingBottom: '8px', borderBottom: '1px solid #f1f5f9' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#64748b', flexShrink: 0 }}>Modelo da Máquina:</span>
+                              <span className="text-truncate" style={{ fontSize: '0.84rem', fontWeight: 700, color: itemSelecionado.modeloMaquina?.trim() ? '#0f172a' : '#94a3b8', textAlign: 'right' }}>
+                                {itemSelecionado.modeloMaquina?.trim() || 'Não informado'}
+                              </span>
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingBottom: '8px', borderBottom: '1px solid #f1f5f9' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#64748b', flexShrink: 0 }}>Códigos Contábeis:</span>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '5px' }}>
+                                {codigosContabeis.length > 0 ? codigosContabeis.map((codigo) => (
+                                  <span
+                                    key={codigo}
+                                    style={{
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      padding: '2px 8px',
+                                      borderRadius: '6px',
+                                      background: '#eff6ff',
+                                      border: '1px solid #bfdbfe',
+                                      color: '#1d4ed8',
+                                      fontSize: '0.74rem',
+                                      fontWeight: 700,
+                                      fontVariantNumeric: 'tabular-nums',
+                                    }}
+                                  >
+                                    {codigo}
+                                  </span>
+                                )) : (
+                                  <span style={{ fontSize: '0.84rem', fontWeight: 600, color: '#94a3b8' }}>Não informado</span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingBottom: '8px', borderBottom: '1px solid #f1f5f9' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#64748b', flexShrink: 0 }}>Aplicação / Conjunto:</span>
+                              <span className="text-truncate" style={{ fontSize: '0.84rem', fontWeight: 700, color: aplicacaoTexto ? '#0f172a' : '#94a3b8', textAlign: 'right' }} title={aplicacaoTexto || undefined}>
+                                {aplicacaoTexto || 'Não informado'}
+                              </span>
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingTop: '2px' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#64748b', flexShrink: 0 }}>Dispositivos Produzidos (QTD):</span>
+                              <span style={{ fontSize: '0.9rem', fontWeight: 800, color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>
+                                {itemSelecionado.qtd || 1} un
+                              </span>
+                            </div>
                           </div>
                         </div>
                       </div>
+
+                      <div className="col-md-6">
+                        <div
+                          style={{
+                            background: '#ffffff',
+                            border: '1px solid #e2e8f0',
+                            borderRadius: '14px',
+                            padding: '16px 18px',
+                            height: '100%',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'space-between',
+                            boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+                          }}
+                        >
+                          <h6
+                            className="fw-bold mb-3 text-uppercase d-flex align-items-center gap-2"
+                            style={{ letterSpacing: '0.04em', fontSize: '0.74rem', color: '#475569' }}
+                          >
+                            <i className="bi bi-stopwatch" style={{ color: '#d97706', fontSize: '0.9rem' }}></i>
+                            <span>Tempo de Execução e Horas</span>
+                          </h6>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1, justifyContent: 'space-between' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '6px', borderBottom: '1px solid #f1f5f9' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#64748b' }}>Horas de Projeto:</span>
+                              <span style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{horasProjeto.toFixed(1)} h</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '6px', borderBottom: '1px solid #f1f5f9' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#64748b' }}>Horas de Cadastro:</span>
+                              <span style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{horasCadastro.toFixed(1)} h</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '6px', borderBottom: '1px solid #f1f5f9' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#64748b' }}>Horas de Montagem:</span>
+                              <span style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>{horasMontagem.toFixed(1)} h</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '6px', borderBottom: '1px solid #e2e8f0' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1d4ed8' }}>Total de Horas:</span>
+                              <span style={{ fontSize: '0.9rem', fontWeight: 800, color: '#1d4ed8', fontVariantNumeric: 'tabular-nums' }}>{totalHoras.toFixed(1)} h</span>
+                            </div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '2px' }}>
+                              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#475569' }}>
+                                Custo Horas <span style={{ color: '#94a3b8', fontWeight: 500 }}>(R$ 84,00/h)</span>:
+                              </span>
+                              <span style={{ fontSize: '0.9rem', fontWeight: 800, color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>
+                                {formatarMoeda(custoHoras)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="col-12">
+                        <div
+                          style={{
+                            border: '1px solid #e2e8f0',
+                            borderRadius: '14px',
+                            background: '#ffffff',
+                            padding: '16px 18px',
+                            boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+                          }}
+                        >
+                          <h6
+                            className="fw-bold mb-3 text-uppercase d-flex align-items-center gap-2"
+                            style={{ letterSpacing: '0.04em', fontSize: '0.74rem', color: '#475569' }}
+                          >
+                            <i className="bi bi-cash-coin" style={{ color: '#15803d', fontSize: '0.92rem' }}></i>
+                            <span>Composição do Valor Total do Imobilizado</span>
+                          </h6>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingBottom: '8px', borderBottom: '1px solid #f1f5f9' }}>
+                              <span style={{ fontSize: '0.84rem', fontWeight: 600, color: '#475569' }}>MP + Custo de Transformação</span>
+                              <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#0f172a', fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>
+                                {formatarMoeda(custoMP)}
+                              </span>
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingBottom: '8px', borderBottom: '1px solid #f1f5f9' }}>
+                              <span style={{ fontSize: '0.84rem', fontWeight: 600, color: '#475569' }}>
+                                Mão de Obra Base — Engenharia & Montagem <span style={{ color: '#94a3b8', fontWeight: 500 }}>(R$ 84,00/h)</span>
+                              </span>
+                              <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#0f172a', fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>
+                                {formatarMoeda(custoHoras)}
+                              </span>
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingBottom: '8px', borderBottom: '1px solid #f1f5f9' }}>
+                              <span style={{ fontSize: '0.84rem', fontWeight: 600, color: '#475569' }}>Total Investido em Melhorias (Capitalizado)</span>
+                              <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#15803d', fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>
+                                {formatarMoeda(custoMelhorias)}
+                              </span>
+                            </div>
+
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', paddingTop: '2px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                <span style={{ fontSize: '0.84rem', fontWeight: 600, color: '#475569' }}>Total Gasto em Manutenções</span>
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    padding: '2px 8px',
+                                    borderRadius: '999px',
+                                    background: '#fffbeb',
+                                    border: '1px solid #fde68a',
+                                    color: '#b45309',
+                                    fontSize: '0.7rem',
+                                    fontWeight: 700,
+                                    lineHeight: 1.3,
+                                  }}
+                                >
+                                  Despesa · Não capitalizado
+                                </span>
+                              </div>
+                              <span style={{ fontSize: '0.9rem', fontWeight: 700, color: '#b45309', fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>
+                                {formatarMoeda(custoManutencoes)}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div
+                            style={{
+                              background: '#f0fdf4',
+                              border: '1px solid #bbf7d0',
+                              borderRadius: '10px',
+                              padding: '12px 16px',
+                              marginTop: '12px',
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              gap: '12px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <span style={{ fontSize: '0.86rem', fontWeight: 800, color: '#166534', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                              Valor Total Imobilizado (CAPEX)
+                            </span>
+                            <span style={{ fontSize: '20px', fontWeight: 800, color: '#15803d', fontVariantNumeric: 'tabular-nums', lineHeight: 1.1 }}>
+                              {formatarMoeda(valorTotalImobilizado)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* 5B. MODAL: DETALHES DE CUSTOS DA ALTERAÇÃO */}
                 {modalAcao === 'detalhes_alteracao' && itemSelecionado && alteracaoSelecionada && (
@@ -3897,9 +6061,10 @@ export const Gabaritos = () => {
                   </div>
                 )}
 
-                {/* 6. MODAL: PAINEL BASE (GESTÃO DO GABARITO — LIMPO E SEM SCROLL) */}
+                {/* 6. MODAL: PAINEL BASE (GESTÃO DO GABARITO — ADAPTATIVO) */}
                 {modalAcao === 'painel' && itemSelecionado && (
                   <div
+                    className="um-panel-grid"
                     style={{
                       display: 'grid',
                       gridTemplateColumns: 'repeat(12, minmax(0, 1fr))',
@@ -3909,6 +6074,7 @@ export const Gabaritos = () => {
                   >
                     {/* ESQUERDA: FICHA TÉCNICA DO DISPOSITIVO */}
                     <div
+                      className="um-panel-col"
                       style={{
                         gridColumn: 'span 5 / span 5',
                         display: 'flex',
@@ -3920,6 +6086,7 @@ export const Gabaritos = () => {
                     >
                       {/* Quadro 1: Referência Cadastrada e Data de Registro */}
                       <section
+                        className="um-panel-card"
                         style={{
                           backgroundColor: '#ffffff',
                           border: '1px solid #e2e8f0',
@@ -4025,8 +6192,9 @@ export const Gabaritos = () => {
                         </div>
                       </section>
 
-                      {/* Quadro 2: Aplicação, Fotos e Especificação Dimensional & Qtd (Sem bordas aninhadas redundantes) */}
+                      {/* Quadro 2: Aplicação, Fotos e Quantidade */}
                       <section
+                        className="um-panel-card um-panel-card--application"
                         style={{
                           backgroundColor: '#ffffff',
                           border: '1px solid #e2e8f0',
@@ -4035,8 +6203,7 @@ export const Gabaritos = () => {
                           flex: '1 1 auto',
                           display: 'flex',
                           flexDirection: 'column',
-                          justifyContent: 'space-between',
-                          gap: '12px',
+                          gap: '14px',
                         }}
                       >
                         {/* Seção 1: Aplicação / Conjunto (separada por linha divisória sutil) */}
@@ -4107,7 +6274,7 @@ export const Gabaritos = () => {
                               </span>
                             )}
                           </div>
-                          {(itemSelecionado.descMaquina || itemSelecionado.refMaquina) && (
+                          {itemSelecionado.modeloMaquina && (
                             <div
                               style={{
                                 fontSize: '11.5px',
@@ -4120,40 +6287,66 @@ export const Gabaritos = () => {
                             >
                               <i className="bi bi-cpu" style={{ color: '#2563eb' }}></i>
                               <span className="text-truncate">
-                                Máquina: <strong style={{ color: '#334155' }}>{itemSelecionado.descMaquina || itemSelecionado.refMaquina}</strong>
+                                Máquina: <strong style={{ color: '#334155' }}>{itemSelecionado.modeloMaquina}</strong>
                               </span>
+                            </div>
+                          )}
+                          {parseCodigosContabeis(itemSelecionado.codigoContabil).length > 0 && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', marginTop: '6px' }}>
+                              <span style={{ fontSize: '10px', fontWeight: 700, letterSpacing: '0.04em', color: '#64748b', textTransform: 'uppercase' }}>
+                                Códigos Contábeis
+                              </span>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                                {parseCodigosContabeis(itemSelecionado.codigoContabil).map(codigo => (
+                                  <span
+                                    key={codigo}
+                                    style={{
+                                      display: 'inline-flex',
+                                      padding: '3px 8px',
+                                      borderRadius: '6px',
+                                      background: '#eff6ff',
+                                      border: '1px solid #bfdbfe',
+                                      color: '#1d4ed8',
+                                      fontSize: '11px',
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    {codigo}
+                                  </span>
+                                ))}
+                              </div>
                             </div>
                           )}
                         </div>
 
-                        {/* Seção 2: Miniaturas Visuais (DISP. GABARITO e CONJUNTO com gap de 16px e altura 96px) */}
+                        {/* Seção 2: Miniaturas Visuais */}
                         <div
+                          className="um-photo-grid um-panel-left-photo-grid"
                           style={{
                             display: 'grid',
-                            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                            gap: '16px',
-                            paddingBottom: '12px',
-                            borderBottom: '1px solid #f1f5f9',
+                            gridTemplateColumns: '1fr 1fr',
+                            gap: '12px',
+                            flex: '1 1 auto',
+                            minHeight: 0,
                           }}
                         >
                           {/* Miniatura Dispositivo */}
-                          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                          <div className="um-panel-left-photo-card" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minWidth: 0, minHeight: 0 }}>
                             <div
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
-                                justifyContent: 'space-between',
                                 marginBottom: '6px',
                                 gap: '6px',
                               }}
                             >
                               <span
                                 style={{
-                                  fontSize: '10.5px',
+                                  fontSize: '11px',
                                   fontWeight: 700,
                                   textTransform: 'uppercase',
                                   letterSpacing: '0.04em',
-                                  color: '#64748b',
+                                  color: '#475569',
                                   display: 'inline-flex',
                                   alignItems: 'center',
                                   gap: '5px',
@@ -4163,61 +6356,16 @@ export const Gabaritos = () => {
                                 <i className="bi bi-tools" style={{ color: '#2563eb' }}></i>
                                 <span>Disp. Gabarito</span>
                               </span>
-                              {itemSelecionado.miniatura_disp && (
-                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                                  <button
-                                    type="button"
-                                    style={{
-                                      background: 'transparent',
-                                      border: 'none',
-                                      padding: '2px',
-                                      color: '#2563eb',
-                                      fontSize: '13px',
-                                      cursor: 'pointer',
-                                      lineHeight: 1,
-                                    }}
-                                    title="Trocar foto do gabarito"
-                                    onClick={() => document.getElementById(`upload-quick-disp-${itemSelecionado.id}`)?.click()}
-                                  >
-                                    <i className="bi bi-camera"></i>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    style={{
-                                      background: 'transparent',
-                                      border: 'none',
-                                      padding: '2px',
-                                      color: '#dc2626',
-                                      fontSize: '13px',
-                                      cursor: 'pointer',
-                                      lineHeight: 1,
-                                    }}
-                                    title="Remover foto do gabarito"
-                                    onClick={() => {
-                                      setConfirmDialog({
-                                        isOpen: true,
-                                        title: 'Remover Foto do Gabarito',
-                                        message: 'Deseja realmente remover a foto do gabarito deste item?',
-                                        confirmText: 'Sim, Remover',
-                                        type: 'danger',
-                                        onConfirm: () => {
-                                          setConfirmDialog(prev => ({ ...prev, isOpen: false }));
-                                          removerFotoGabarito('disp', itemSelecionado.id);
-                                        }
-                                      });
-                                    }}
-                                  >
-                                    <i className="bi bi-trash"></i>
-                                  </button>
-                                </div>
-                              )}
                             </div>
 
                             <div
+                              className="um-photo-thumb um-panel-left-photo-thumb"
                               style={{
-                                height: '96px',
+                                height: '155px',
+                                minHeight: '140px',
+                                flex: '1 1 auto',
                                 width: '100%',
-                                borderRadius: '8px',
+                                borderRadius: '10px',
                                 border: itemSelecionado.miniatura_disp ? '1px solid #e2e8f0' : '1.5px dashed #cbd5e1',
                                 backgroundColor: '#f8fafc',
                                 overflow: 'hidden',
@@ -4242,21 +6390,57 @@ export const Gabaritos = () => {
                                   <img
                                     src={itemSelecionado.miniatura_disp}
                                     alt="Miniatura Dispositivo"
-                                    style={{ width: '100%', height: '96px', objectFit: 'cover', borderRadius: '8px', display: 'block' }}
+                                    style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '10px', display: 'block', cursor: 'zoom-in' }}
                                   />
-                                  <div
-                                    className="position-absolute bg-dark bg-opacity-30 d-flex align-items-center justify-content-center text-white opacity-0 hover-opacity-100 transition-opacity"
-                                    style={{ inset: 0 }}
-                                    title="Clique para ampliar em tela cheia"
-                                  >
-                                    <i className="bi bi-arrows-fullscreen fs-5"></i>
+                                  <div className="um-photo-actions-overlay">
+                                    <div className="um-photo-actions-buttons">
+                                      <button
+                                        type="button"
+                                        className="um-photo-action-button"
+                                        title="Trocar foto do gabarito"
+                                        aria-label="Trocar foto do gabarito"
+                                        onClick={(event) => {
+                                          event.stopPropagation();
+                                          document.getElementById(`upload-quick-disp-${itemSelecionado.id}`)?.click();
+                                        }}
+                                      >
+                                        <i className="bi bi-camera"></i>
+                                        <span>Trocar</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="um-photo-action-button um-photo-action-button--remove"
+                                        title="Remover foto do gabarito"
+                                        aria-label="Remover foto do gabarito"
+                                        onClick={(event) => {
+                                          event.stopPropagation();
+                                          setConfirmDialog({
+                                            isOpen: true,
+                                            title: 'Remover Foto do Gabarito',
+                                            message: 'Deseja realmente remover a foto do gabarito deste item?',
+                                            confirmText: 'Sim, Remover',
+                                            type: 'danger',
+                                            onConfirm: () => {
+                                              setConfirmDialog(prev => ({ ...prev, isOpen: false }));
+                                              removerFotoGabarito('disp', itemSelecionado.id);
+                                            }
+                                          });
+                                        }}
+                                      >
+                                        <i className="bi bi-trash"></i>
+                                        <span>Remover</span>
+                                      </button>
+                                    </div>
+                                    <span className="um-photo-zoom-hint" title="Clique para ampliar em tela cheia">
+                                      <i className="bi bi-arrows-fullscreen"></i>
+                                    </span>
                                   </div>
                                 </>
                               ) : (
                                 <>
                                   <i className="bi bi-camera-fill" style={{ color: '#2563eb', fontSize: '16px', lineHeight: 1 }}></i>
-                                  <span style={{ fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', color: '#2563eb' }}>
-                                    + Foto Gabarito
+                                  <span style={{ fontSize: '11px', fontWeight: 600, color: '#2563eb' }}>
+                                    Adicionar foto
                                   </span>
                                 </>
                               )}
@@ -4265,6 +6449,7 @@ export const Gabaritos = () => {
                                 id={`upload-quick-disp-${itemSelecionado.id}`}
                                 className="d-none"
                                 accept="image/*"
+                                onClick={(event) => event.stopPropagation()}
                                 onChange={(e) => {
                                   const file = e.target.files?.[0];
                                   if (file) uploadFotoGabarito(file, 'disp', itemSelecionado.id);
@@ -4274,23 +6459,22 @@ export const Gabaritos = () => {
                           </div>
 
                           {/* Miniatura Conjunto */}
-                          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                          <div className="um-panel-left-photo-card" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minWidth: 0, minHeight: 0 }}>
                             <div
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
-                                justifyContent: 'space-between',
                                 marginBottom: '6px',
                                 gap: '6px',
                               }}
                             >
                               <span
                                 style={{
-                                  fontSize: '10.5px',
+                                  fontSize: '11px',
                                   fontWeight: 700,
                                   textTransform: 'uppercase',
                                   letterSpacing: '0.04em',
-                                  color: '#64748b',
+                                  color: '#475569',
                                   display: 'inline-flex',
                                   alignItems: 'center',
                                   gap: '5px',
@@ -4300,61 +6484,16 @@ export const Gabaritos = () => {
                                 <i className="bi bi-bounding-box-circles" style={{ color: '#0891b2' }}></i>
                                 <span>Conjunto</span>
                               </span>
-                              {itemSelecionado.miniatura_conj && (
-                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                                  <button
-                                    type="button"
-                                    style={{
-                                      background: 'transparent',
-                                      border: 'none',
-                                      padding: '2px',
-                                      color: '#0891b2',
-                                      fontSize: '13px',
-                                      cursor: 'pointer',
-                                      lineHeight: 1,
-                                    }}
-                                    title="Trocar foto da peça/conjunto"
-                                    onClick={() => document.getElementById(`upload-quick-conj-${itemSelecionado.id}`)?.click()}
-                                  >
-                                    <i className="bi bi-camera"></i>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    style={{
-                                      background: 'transparent',
-                                      border: 'none',
-                                      padding: '2px',
-                                      color: '#dc2626',
-                                      fontSize: '13px',
-                                      cursor: 'pointer',
-                                      lineHeight: 1,
-                                    }}
-                                    title="Remover foto da peça/conjunto"
-                                    onClick={() => {
-                                      setConfirmDialog({
-                                        isOpen: true,
-                                        title: 'Remover Foto do Conjunto',
-                                        message: 'Deseja realmente remover a foto do conjunto/peça deste item?',
-                                        confirmText: 'Sim, Remover',
-                                        type: 'danger',
-                                        onConfirm: () => {
-                                          setConfirmDialog(prev => ({ ...prev, isOpen: false }));
-                                          removerFotoGabarito('conj', itemSelecionado.id);
-                                        }
-                                      });
-                                    }}
-                                  >
-                                    <i className="bi bi-trash"></i>
-                                  </button>
-                                </div>
-                              )}
                             </div>
 
                             <div
+                              className="um-photo-thumb um-panel-left-photo-thumb"
                               style={{
-                                height: '96px',
+                                height: '155px',
+                                minHeight: '140px',
+                                flex: '1 1 auto',
                                 width: '100%',
-                                borderRadius: '8px',
+                                borderRadius: '10px',
                                 border: itemSelecionado.miniatura_conj ? '1px solid #e2e8f0' : '1.5px dashed #cbd5e1',
                                 backgroundColor: '#f8fafc',
                                 overflow: 'hidden',
@@ -4379,21 +6518,57 @@ export const Gabaritos = () => {
                                   <img
                                     src={itemSelecionado.miniatura_conj}
                                     alt="Miniatura Conjunto"
-                                    style={{ width: '100%', height: '96px', objectFit: 'cover', borderRadius: '8px', display: 'block' }}
+                                    style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '10px', display: 'block', cursor: 'zoom-in' }}
                                   />
-                                  <div
-                                    className="position-absolute bg-dark bg-opacity-30 d-flex align-items-center justify-content-center text-white opacity-0 hover-opacity-100 transition-opacity"
-                                    style={{ inset: 0 }}
-                                    title="Clique para ampliar em tela cheia"
-                                  >
-                                    <i className="bi bi-arrows-fullscreen fs-5"></i>
+                                  <div className="um-photo-actions-overlay">
+                                    <div className="um-photo-actions-buttons">
+                                      <button
+                                        type="button"
+                                        className="um-photo-action-button"
+                                        title="Trocar foto do conjunto"
+                                        aria-label="Trocar foto do conjunto"
+                                        onClick={(event) => {
+                                          event.stopPropagation();
+                                          document.getElementById(`upload-quick-conj-${itemSelecionado.id}`)?.click();
+                                        }}
+                                      >
+                                        <i className="bi bi-camera"></i>
+                                        <span>Trocar</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="um-photo-action-button um-photo-action-button--remove"
+                                        title="Remover foto do conjunto"
+                                        aria-label="Remover foto do conjunto"
+                                        onClick={(event) => {
+                                          event.stopPropagation();
+                                          setConfirmDialog({
+                                            isOpen: true,
+                                            title: 'Remover Foto do Conjunto',
+                                            message: 'Deseja realmente remover a foto do conjunto/peça deste item?',
+                                            confirmText: 'Sim, Remover',
+                                            type: 'danger',
+                                            onConfirm: () => {
+                                              setConfirmDialog(prev => ({ ...prev, isOpen: false }));
+                                              removerFotoGabarito('conj', itemSelecionado.id);
+                                            }
+                                          });
+                                        }}
+                                      >
+                                        <i className="bi bi-trash"></i>
+                                        <span>Remover</span>
+                                      </button>
+                                    </div>
+                                    <span className="um-photo-zoom-hint" title="Clique para ampliar em tela cheia">
+                                      <i className="bi bi-arrows-fullscreen"></i>
+                                    </span>
                                   </div>
                                 </>
                               ) : (
                                 <>
                                   <i className="bi bi-camera-fill" style={{ color: '#0891b2', fontSize: '16px', lineHeight: 1 }}></i>
-                                  <span style={{ fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', color: '#0891b2' }}>
-                                    + Foto Conjunto
+                                  <span style={{ fontSize: '11px', fontWeight: 600, color: '#0891b2' }}>
+                                    Adicionar foto
                                   </span>
                                 </>
                               )}
@@ -4402,6 +6577,7 @@ export const Gabaritos = () => {
                                 id={`upload-quick-conj-${itemSelecionado.id}`}
                                 className="d-none"
                                 accept="image/*"
+                                onClick={(event) => event.stopPropagation()}
                                 onChange={(e) => {
                                   const file = e.target.files?.[0];
                                   if (file) uploadFotoGabarito(file, 'conj', itemSelecionado.id);
@@ -4411,142 +6587,43 @@ export const Gabaritos = () => {
                           </div>
                         </div>
 
-                        {/* Seção 3: PADRÃO DIMENSIONAL & QTD PROD. (Sem bordas de caixa aninhadas, grid 1.6fr 1fr) */}
-                        {(() => {
-                          const t = itemSelecionado.tamanho || 'M';
-                          let dimBadge = { nome: 'Porte Médio', faixa: '400 a 800 mm', cor: '#0f766e', bg: '#f0fdfa', border: '#ccfbf1' };
-                          if (t === 'PP') dimBadge = { nome: 'Muito Pequeno', faixa: '< 200 mm', cor: '#3730a3', bg: '#eef2ff', border: '#c7d2fe' };
-                          else if (t === 'P') dimBadge = { nome: 'Pequeno', faixa: '200 a 400 mm', cor: '#0369a1', bg: '#f0f9ff', border: '#bae6fd' };
-                          else if (t === 'M') dimBadge = { nome: 'Porte Médio', faixa: '400 a 800 mm', cor: '#0f766e', bg: '#f0fdfa', border: '#ccfbf1' };
-                          else if (t === 'G1') dimBadge = { nome: 'Grande (G1)', faixa: '800 a 1200 mm', cor: '#b45309', bg: '#fffbeb', border: '#fde68a' };
-                          else if (t === 'G2') dimBadge = { nome: 'Extra Grande (G2)', faixa: '> 1200 mm', cor: '#b91c1c', bg: '#fef2f2', border: '#fecaca' };
-
-                          return (
-                            <div
-                              style={{
-                                display: 'grid',
-                                gridTemplateColumns: '1.6fr 1fr',
-                                gap: '10px',
-                                alignItems: 'center',
-                              }}
-                            >
-                              {/* Padrão Dimensional */}
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  gap: '6px',
-                                  minWidth: 0,
-                                  paddingRight: '10px',
-                                  borderRight: '1px solid #f1f5f9',
-                                }}
-                              >
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                  <span
-                                    style={{
-                                      fontSize: '10px',
-                                      fontWeight: 700,
-                                      textTransform: 'uppercase',
-                                      letterSpacing: '0.04em',
-                                      whiteSpace: 'nowrap',
-                                      color: '#64748b',
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: '5px',
-                                    }}
-                                  >
-                                    <i className="bi bi-rulers" style={{ color: '#2563eb' }}></i>
-                                    <span>Padrão Dimensional</span>
-                                  </span>
-                                  <span
-                                    style={{
-                                      background: dimBadge.bg,
-                                      color: dimBadge.cor,
-                                      border: `1px solid ${dimBadge.border}`,
-                                      borderRadius: '999px',
-                                      padding: '2px 8px',
-                                      fontSize: '10.5px',
-                                      fontWeight: 600,
-                                      whiteSpace: 'nowrap',
-                                      flexShrink: 0,
-                                    }}
-                                  >
-                                    {dimBadge.faixa}
-                                  </span>
-                                </div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                  <span
-                                    style={{
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'center',
-                                      width: '26px',
-                                      height: '26px',
-                                      borderRadius: '50%',
-                                      backgroundColor: '#0f172a',
-                                      color: '#ffffff',
-                                      fontSize: '11.5px',
-                                      fontWeight: 700,
-                                      flexShrink: 0,
-                                    }}
-                                  >
-                                    {itemSelecionado.tamanho || 'M'}
-                                  </span>
-                                  <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                                    <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#0f172a', lineHeight: 1.2 }}>
-                                      {dimBadge.nome}
-                                    </span>
-                                    <span style={{ fontSize: '10.5px', color: '#64748b', lineHeight: 1.2 }}>
-                                      Classificação Dimensional
-                                    </span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Qtd Prod. */}
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  justifyContent: 'space-between',
-                                  gap: '4px',
-                                  paddingLeft: '4px',
-                                }}
-                              >
-                                <span
-                                  style={{
-                                    fontSize: '10px',
-                                    fontWeight: 700,
-                                    textTransform: 'uppercase',
-                                    letterSpacing: '0.04em',
-                                    whiteSpace: 'nowrap',
-                                    color: '#64748b',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '5px',
-                                  }}
-                                >
-                                  <i className="bi bi-boxes" style={{ color: '#2563eb' }}></i>
-                                  <span>Qtd Prod.</span>
-                                </span>
-                                <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px' }}>
-                                  <span className="tabular-nums" style={{ fontSize: '18px', fontWeight: 800, color: '#0f172a', lineHeight: 1 }}>
-                                    {itemSelecionado.qtd || 1}
-                                  </span>
-                                  <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#64748b' }}>un</span>
-                                </div>
-                                <span style={{ fontSize: '10.5px', color: '#64748b', lineHeight: 1.2 }}>
-                                  Dispositivo(s)
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })()}
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '12px',
+                            paddingTop: '10px',
+                            borderTop: '1px solid #f1f5f9',
+                          }}
+                        >
+                          <span
+                            style={{
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              textTransform: 'uppercase',
+                              letterSpacing: '0.04em',
+                              color: '#64748b',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                            }}
+                          >
+                            <i className="bi bi-boxes" style={{ color: '#2563eb' }}></i>
+                            <span>Qtd Prod.</span>
+                          </span>
+                          <span style={{ display: 'inline-flex', alignItems: 'baseline', gap: '5px' }}>
+                            <strong className="tabular-nums" style={{ fontSize: '15px', fontWeight: 800, color: '#0f172a', lineHeight: 1 }}>
+                              {itemSelecionado.qtd || 1}
+                            </strong>
+                            <span style={{ fontSize: '11.5px', fontWeight: 600, color: '#64748b' }}>un · Dispositivo(s)</span>
+                          </span>
+                        </div>
                       </section>
 
                       {/* Quadro 3: Valor Total Imobilizado Card Financeiro */}
                       <section
-                        className="um-value-card"
+                        className="um-value-card um-panel-card"
                         style={{
                           background: 'linear-gradient(to right, #ecfdf5, #f0fdfa)',
                           border: '1px solid #a7f3d0',
@@ -4630,6 +6707,7 @@ export const Gabaritos = () => {
 
                     {/* DIREITA: EVOLUÇÃO, COMANDOS E HORAS */}
                     <div
+                      className="um-panel-col"
                       style={{
                         gridColumn: 'span 7 / span 7',
                         display: 'flex',
@@ -4641,6 +6719,7 @@ export const Gabaritos = () => {
                     >
                       {/* Quadro 1: Histórico de Status Interativo */}
                       <section
+                        className="um-panel-card"
                         style={{
                           backgroundColor: '#ffffff',
                           border: '1px solid #e2e8f0',
@@ -4762,6 +6841,7 @@ export const Gabaritos = () => {
 
                       {/* Quadro 2: Tiles de Ação 1x4 */}
                       <section
+                        className="um-panel-card"
                         style={{
                           backgroundColor: '#ffffff',
                           border: '1px solid #e2e8f0',
@@ -4953,6 +7033,7 @@ export const Gabaritos = () => {
 
                       {/* Quadro 3: Apontamento de Horas com 3 Cards (Alinhado na base com Valor Total Imobilizado) */}
                       <section
+                        className="um-panel-card"
                         style={{
                           backgroundColor: '#ffffff',
                           border: '1px solid #e2e8f0',
@@ -4999,10 +7080,10 @@ export const Gabaritos = () => {
                           >
                             <span>Total:</span>
                             <strong style={{ color: '#2563eb', fontWeight: 700 }}>
-                              {((itemSelecionado.horasProjeto || 0) + (itemSelecionado.horasCadastro || 0) + (itemSelecionado.horasExecucao || 0)).toFixed(1)}h
+                              {Number(itemSelecionado.horasTotal ?? ((itemSelecionado.horasProjeto || 0) + (itemSelecionado.horasCadastro || 0) + (itemSelecionado.horasMontagem || 0))).toFixed(1)}h
                             </strong>
                             <span style={{ color: '#64748b' }}>
-                              ({horasHHMM((itemSelecionado.horasProjeto || 0) + (itemSelecionado.horasCadastro || 0) + (itemSelecionado.horasExecucao || 0))})
+                              ({horasHHMM(Number(itemSelecionado.horasTotal ?? ((itemSelecionado.horasProjeto || 0) + (itemSelecionado.horasCadastro || 0) + (itemSelecionado.horasMontagem || 0))))})
                             </span>
                           </span>
                         </div>
@@ -5164,7 +7245,7 @@ export const Gabaritos = () => {
                               gap: '8px',
                               cursor: 'pointer',
                             }}
-                            onClick={(e) => abrirModalAcao('horas_execucao', itemSelecionado, e)}
+                            onClick={(e) => abrirModalAcao('horas_montagem', itemSelecionado, e)}
                             title="Clique para lançar horas de Montagem"
                           >
                             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -5188,10 +7269,10 @@ export const Gabaritos = () => {
                             <div style={{ borderTop: '1px solid rgba(220, 38, 38, 0.14)', width: '100%' }} />
                             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '4px' }}>
                               <span className="tabular-nums" style={{ fontSize: '1.18rem', fontWeight: 800, color: '#0f172a', lineHeight: 1 }}>
-                                {Number(itemSelecionado.horasExecucao || 0).toFixed(1)}h
+                                {Number(itemSelecionado.horasMontagem || 0).toFixed(1)}h
                               </span>
                               <span className="tabular-nums" style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>
-                                {horasHHMM(itemSelecionado.horasExecucao || 0)}
+                                {horasHHMM(itemSelecionado.horasMontagem || 0)}
                               </span>
                             </div>
                             <div>
@@ -5225,104 +7306,96 @@ export const Gabaritos = () => {
 
                 {/* 7. MODAL: PAINEL DE ALTERAÇÃO EXCLUSIVO */}
                 {modalAcao === 'painel_alteracao' && itemSelecionado && alteracaoSelecionada && (
-                  <div className="row g-2.5 align-items-stretch">
+                  <div className="gabarito-alteracao-panel-grid" style={{ display: 'grid', gridTemplateColumns: '0.95fr 1.05fr', gap: '16px', alignItems: 'stretch', minHeight: '430px' }}>
+                    <style dangerouslySetInnerHTML={{ __html: `
+                      @media (max-width: 820px) {
+                        .gabarito-alteracao-panel-grid { grid-template-columns: 1fr !important; min-height: 0 !important; }
+                        .gabarito-alteracao-description { min-height: 110px !important; }
+                      }
+                      .gabarito-alteracao-action:hover {
+                        border-color: #cbd5e1 !important;
+                        background: #f8fafc !important;
+                      }
+                    ` }} />
 
-                    {/* ESQUERDA: FICHA DA SOLICITAÇÃO */}
-                    <div className="col-12 col-lg-5 d-flex flex-column gap-2.5">
-
-                      {/* Quadro 1: Identificação da Solicitação */}
-                      <section className="project-modal-card bg-white rounded-4 shadow-sm border p-2.5 px-3 d-flex align-items-center justify-content-between position-relative overflow-hidden flex-shrink-0">
-                        <div className="project-card-wash"></div>
-                        <div className="min-w-0 pe-2 position-relative" style={{ zIndex: 1 }}>
-                          <h3 className="project-card-heading mb-1">Solicitação / Revisão</h3>
-                          <div className="d-flex align-items-center gap-2">
-                            <span className="badge rounded-pill px-2.5 py-1 shadow-xs" style={{ backgroundColor: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', fontSize: '0.78rem', fontWeight: 700 }}>
+                    <section style={{ padding: '18px', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '14px', display: 'flex', flexDirection: 'column', gap: '16px', minWidth: 0 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
+                        <div>
+                          <div style={{ marginBottom: '6px', fontSize: '11px', fontWeight: 700, color: '#64748b', letterSpacing: '0.04em' }}>SOLICITAÇÃO / REVISÃO</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', padding: '4px 10px', borderRadius: '999px', background: '#fffbeb', border: '1px solid #fde68a', color: '#b45309', fontSize: '12px', fontWeight: 700 }}>
                               {alteracaoSelecionada.revisao}
                             </span>
-                            <span className={`badge rounded-pill px-2.5 py-1 shadow-xs ${alteracaoSelecionada.tipo_classificacao === 'Manutenção' ? 'bg-warning bg-opacity-10 text-dark border border-warning border-opacity-25' : 'bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25'}`} style={{ fontSize: '0.74rem', fontWeight: 700 }}>
-                              <i className={`bi ${alteracaoSelecionada.tipo_classificacao === 'Manutenção' ? 'bi-tools' : 'bi-graph-up-arrow'} me-1`}></i>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '4px 10px', borderRadius: '999px', background: alteracaoSelecionada.tipo_classificacao === 'Manutenção' ? '#fffbeb' : '#eff6ff', border: `1px solid ${alteracaoSelecionada.tipo_classificacao === 'Manutenção' ? '#fde68a' : '#bfdbfe'}`, color: alteracaoSelecionada.tipo_classificacao === 'Manutenção' ? '#b45309' : '#1d4ed8', fontSize: '12px', fontWeight: 600 }}>
+                              <i className={`bi ${alteracaoSelecionada.tipo_classificacao === 'Manutenção' ? 'bi-tools' : 'bi-graph-up-arrow'}`}></i>
                               {alteracaoSelecionada.tipo_classificacao || 'Melhoria'}
                             </span>
                           </div>
                         </div>
-                        <div className="text-end flex-shrink-0 position-relative" style={{ zIndex: 1 }}>
-                          <h3 className="project-card-heading mb-1">Data Registro</h3>
-                          <span className="badge bg-warning bg-opacity-10 text-dark border border-warning border-opacity-20 px-2.5 py-1 fw-bold shadow-xs tabular-nums d-inline-flex align-items-center gap-1.5" style={{ fontSize: '0.76rem' }}>
-                            <i className="bi bi-calendar-event"></i>
+                        <div style={{ textAlign: 'right' }}>
+                          <div style={{ marginBottom: '6px', fontSize: '11px', fontWeight: 700, color: '#64748b', letterSpacing: '0.04em' }}>DATA REGISTRO</div>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '4px 10px', borderRadius: '8px', background: '#fffbeb', border: '1px solid #fde68a', color: '#475569', fontSize: '12px', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                            <i className="bi bi-calendar-event" style={{ color: '#b45309' }}></i>
                             <span>{alteracaoSelecionada.data || '--/--/----'}</span>
                           </span>
                         </div>
-                      </section>
+                      </div>
 
-                      {/* Quadro 2: Dispositivo Vinculado & Descrição / Escopo */}
-                      <section className="project-modal-card bg-white rounded-4 shadow-sm border p-3 flex-grow-1 d-flex flex-column gap-2.5 position-relative overflow-hidden">
-                        <div className="project-card-wash"></div>
-
-                        {/* Dispositivo Vinculado */}
-                        <div className="p-2.5 rounded-3 border bg-light d-flex align-items-center gap-2.5 flex-shrink-0 position-relative" style={{ zIndex: 1 }}>
-                          <div
-                            className="rounded-3 shadow-xs bg-white d-flex align-items-center justify-content-center border flex-shrink-0"
-                            style={{ width: '46px', height: '46px', overflow: 'hidden', cursor: itemSelecionado.miniatura_disp ? 'zoom-in' : 'default' }}
+                      <div>
+                        <div style={{ marginBottom: '6px', fontSize: '11px', fontWeight: 700, color: '#64748b', letterSpacing: '0.04em' }}>GABARITO VINCULADO</div>
+                        <div style={{ padding: '10px 12px', borderRadius: '10px', background: '#f8fafc', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                          <button
+                            type="button"
                             onClick={() => itemSelecionado.miniatura_disp && setImagemPreviewFullScreen(itemSelecionado.miniatura_disp)}
-                            title={itemSelecionado.miniatura_disp ? "Clique para ampliar a foto" : undefined}
+                            title={itemSelecionado.miniatura_disp ? 'Clique para ampliar a foto' : undefined}
+                            style={{ width: '46px', height: '46px', flexShrink: 0, overflow: 'hidden', borderRadius: '9px', border: '1px solid #e2e8f0', background: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: itemSelecionado.miniatura_disp ? 'zoom-in' : 'default', padding: 0 }}
                           >
-                            {itemSelecionado.miniatura_disp ? (
-                              <img src={itemSelecionado.miniatura_disp} alt="Miniatura" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                            ) : (
-                              <i className="bi bi-tools text-primary fs-5"></i>
-                            )}
-                          </div>
-                          <div className="d-flex flex-column overflow-hidden min-w-0">
-                            <span className="project-card-heading mb-0.5">Gabarito Vinculado</span>
-                            <span className="fw-bold text-dark fs-6 text-truncate lh-sm">{itemSelecionado.referencia}</span>
-                            <span className="text-secondary small text-truncate fw-medium mt-0.5" style={{ fontSize: '0.80rem' }}>{itemSelecionado.nome}</span>
+                            {itemSelecionado.miniatura_disp
+                              ? <img src={itemSelecionado.miniatura_disp} alt="Miniatura" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                              : <i className="bi bi-tools" style={{ color: '#2563eb', fontSize: '1.1rem' }}></i>}
+                          </button>
+                          <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#0f172a', fontSize: '14px', fontWeight: 700 }}>{itemSelecionado.referencia || 'Sem referência'}</span>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#64748b', fontSize: '12px', fontWeight: 500 }}>{itemSelecionado.nome || 'Dispositivo sem nome'}</span>
                           </div>
                         </div>
+                      </div>
 
-                        {/* Descrição da Alteração */}
-                        <div className="p-2.5 rounded-3 border bg-white d-flex flex-column flex-grow-1 position-relative" style={{ zIndex: 1 }}>
-                          <h3 className="project-card-heading mb-1.5 d-flex align-items-center gap-1.5">
-                            <i className="bi bi-card-text text-primary"></i>Descrição da Alteração / Escopo
+                      <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px', color: '#64748b', fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em' }}>
+                          <i className="bi bi-card-text" style={{ color: '#2563eb', fontSize: '13px' }}></i>
+                          DESCRIÇÃO DA ALTERAÇÃO / ESCOPO
+                        </div>
+                        <div className="gabarito-alteracao-description" style={{ padding: '12px 14px', borderRadius: '10px', background: '#f8fafc', border: '1px solid #e2e8f0', minHeight: '110px', flex: 1, fontSize: '13.5px', lineHeight: 1.5, color: '#1e293b', overflowY: 'auto', whiteSpace: 'pre-wrap' }}>
+                          {alteracaoSelecionada.motivo || 'Nenhum motivo registrado.'}
+                        </div>
+                      </div>
+                    </section>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', height: '100%', minWidth: 0 }}>
+                      <section style={{ padding: '18px', borderRadius: '14px', border: '1px solid #e2e8f0', background: '#ffffff', flexShrink: 0 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '16px', flexWrap: 'wrap' }}>
+                          <h3 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', margin: 0, color: '#334155', fontSize: '13px', fontWeight: 700 }}>
+                            <i className="bi bi-bezier2" style={{ color: '#d97706' }}></i>
+                            LINHA DE EVOLUÇÃO DA SOLICITAÇÃO
                           </h3>
-                          <div className="text-dark fw-medium bg-light p-2.5 rounded-3 border flex-grow-1 overflow-auto shadow-xs custom-scrollbar lh-base" style={{ fontSize: '0.84rem', minHeight: '80px' }}>
-                            {alteracaoSelecionada.motivo || "Nenhum motivo registrado."}
-                          </div>
-                        </div>
-                      </section>
-                    </div>
-
-                    {/* DIREITA: PROGRESSO E AÇÕES */}
-                    <div className="col-12 col-lg-7 d-flex flex-column gap-2.5">
-
-                      {/* Quadro 1: Progresso e Evolução da Solicitação (com Atalho Rápido) */}
-                      <section className="project-modal-card bg-white rounded-4 shadow-sm border p-3 position-relative overflow-hidden flex-shrink-0">
-                        <div className="position-absolute top-0 end-0 p-3 opacity-25" style={{ zIndex: 0 }}>
-                          <i className="bi bi-rocket-takeoff fs-1 text-warning"></i>
-                        </div>
-                        <div className="d-flex justify-content-between align-items-center mb-2.5 position-relative" style={{ zIndex: 1 }}>
-                          <h3 className="project-card-heading mb-0 d-flex align-items-center gap-1.5">
-                            <i className="bi bi-bezier2 text-warning"></i>Linha de Evolução da Solicitação
-                          </h3>
-                          <span className="badge bg-warning bg-opacity-10 text-dark border border-warning border-opacity-20 px-2.5 py-0.5 fw-bold rounded-pill" style={{ fontSize: '0.72rem' }}>
-                            Etapa: {alteracaoSelecionada.status || 'Iniciado'}
+                          <span style={{ padding: '4px 9px', borderRadius: '999px', background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', fontSize: '11px', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                            {alteracaoSelecionada.status || 'Iniciado'}
                           </span>
                         </div>
-
-                        <div className="position-relative d-flex justify-content-between align-items-start w-100 px-2 px-sm-3 mt-2 mb-1" style={{ zIndex: 1 }}>
-                          <div className="position-absolute" style={{ top: 16, left: '12%', right: '12%', height: 4, backgroundColor: '#e2e8f0', zIndex: 0, borderRadius: 2 }} />
-
-                          <div className="position-absolute" style={{ top: 16, left: '12%', width: `${(currentIndexAlt / (stepsAlt.length - 1)) * 76}%`, height: 4, backgroundColor: currentIndexAlt === (stepsAlt.length - 1) ? '#10b981' : '#3b82f6', zIndex: 0, transition: 'width 0.5s ease', borderRadius: 2 }} />
-
+                        <div style={{ position: 'relative', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', padding: '18px 10px', borderRadius: '14px', border: '1px solid #e2e8f0', background: '#ffffff' }}>
+                          <div style={{ position: 'absolute', top: '35px', left: `${50 / stepsAlt.length}%`, right: `${50 / stepsAlt.length}%`, height: '3px', borderRadius: '3px', background: '#e2e8f0' }} />
+                          <div style={{ position: 'absolute', top: '35px', left: `${50 / stepsAlt.length}%`, width: `${(currentIndexAlt / Math.max(stepsAlt.length - 1, 1)) * (100 - 100 / stepsAlt.length)}%`, height: '3px', borderRadius: '3px', background: currentIndexAlt === stepsAlt.length - 1 ? '#10b981' : '#3b82f6', transition: 'width 0.3s ease' }} />
                           {stepsAlt.map((step, index) => {
-                            const isFinishedAll = currentIndexAlt === (stepsAlt.length - 1);
+                            const isFinishedAll = currentIndexAlt === stepsAlt.length - 1;
                             const isPassed = index <= currentIndexAlt;
                             const isCurrent = index === currentIndexAlt && !isFinishedAll;
-
-                            const pulseClass = isCurrent ? 'pulse-active' : '';
-                            let iconColor = isPassed ? 'bg-success border-success text-white' : (isCurrent ? `bg-primary border-primary text-white ${pulseClass}` : 'bg-white border-light text-muted');
-                            let stepTextColor = isPassed ? 'text-success' : (isCurrent ? 'text-primary' : 'text-muted');
-
-                            let dataDoStep = null;
+                            const iconColor = isPassed
+                              ? { background: '#10b981', border: '#10b981', color: '#ffffff' }
+                              : isCurrent
+                                ? { background: '#2563eb', border: '#2563eb', color: '#ffffff' }
+                                : { background: '#ffffff', border: '#cbd5e1', color: '#64748b' };
+                            let dataDoStep: string | null = null;
                             if (index === 0) {
                               dataDoStep = alteracaoSelecionada.data;
                             } else if (isPassed && itemSelecionado.historico) {
@@ -5335,38 +7408,27 @@ export const Gabaritos = () => {
                               const dataInicioRev = parseBrDate(alteracaoSelecionada.data);
                               const ocorrencias = itemSelecionado.historico.filter(h => h.status === step);
                               const validas = ocorrencias.filter(h => parseBrDate(h.data) >= dataInicioRev);
-                              if (validas.length > 0) {
-                                dataDoStep = validas[validas.length - 1].data;
-                              }
+                              if (validas.length > 0) dataDoStep = validas[validas.length - 1].data;
                             }
-
                             return (
                               <button
                                 key={step}
                                 type="button"
-                                className="project-step-button border-0 bg-transparent position-relative d-flex flex-column align-items-center gap-1 px-1"
-                                style={{ zIndex: 1, width: '25%', cursor: 'pointer' }}
                                 onClick={(e) => void atualizarStatusAlteracaoDireto(step, e)}
                                 title={`Definir etapa: ${step} (Atalho Rápido)`}
                                 aria-label={`Definir etapa: ${step}`}
                                 aria-current={alteracaoSelecionada.status === step ? 'step' : undefined}
+                                style={{ zIndex: 1, width: `${100 / stepsAlt.length}%`, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px', padding: '0 3px', border: 0, background: 'transparent', color: '#475569', cursor: 'pointer' }}
                               >
-                                <div
-                                  className={`rounded-circle d-flex align-items-center justify-content-center border border-3 shadow-sm ${iconColor}`}
-                                  style={{ width: '34px', height: '34px', transition: 'all 0.3s ease' }}
-                                >
-                                  {isPassed && !isCurrent ? <i className="bi bi-check-lg fw-bold fs-6"></i> : <span style={{ fontSize: '0.85rem', fontWeight: '900' }}>{index + 1}</span>}
-                                </div>
-                                <span className={`small fw-bold text-center mt-1 ${stepTextColor}`} style={{ fontSize: '0.80rem' }}>{step}</span>
-
-                                {dataDoStep ? (
-                                  <span className="text-muted fw-bold text-nowrap mt-0.5 tabular-nums" style={{ fontSize: '0.70rem' }}>
-                                    <i className={`bi ${index === 3 && isPassed ? 'bi-calendar-check text-success' : 'bi-calendar-event'} me-1`}></i>{dataDoStep}
+                                <span style={{ width: '34px', height: '34px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', border: `2px solid ${iconColor.border}`, background: iconColor.background, color: iconColor.color, fontSize: '13px', fontWeight: 800, boxShadow: '0 1px 3px rgba(15, 23, 42, 0.12)' }}>
+                                  {isPassed && !isCurrent ? <i className="bi bi-check-lg"></i> : index + 1}
+                                </span>
+                                <span style={{ color: isPassed ? '#047857' : isCurrent ? '#1d4ed8' : '#64748b', fontSize: '11px', fontWeight: 700, textAlign: 'center' }}>{step}</span>
+                                {dataDoStep && (
+                                  <span style={{ color: '#64748b', fontSize: '10px', whiteSpace: 'nowrap' }}>
+                                    <i className={`bi ${index === stepsAlt.length - 1 && isPassed ? 'bi-calendar-check' : 'bi-calendar-event'}`} style={{ marginRight: '4px' }}></i>
+                                    {dataDoStep}
                                   </span>
-                                ) : (
-                                  isPassed && index > 0 ? (
-                                    <span className="text-muted fw-bold mt-0.5 text-nowrap opacity-40 tabular-nums" style={{ fontSize: '0.70rem' }}>--/--/----</span>
-                                  ) : null
                                 )}
                               </button>
                             );
@@ -5374,41 +7436,36 @@ export const Gabaritos = () => {
                         </div>
                       </section>
 
-                      {/* Quadro 2: Ações da Solicitação */}
-                      <section className="project-modal-card bg-white rounded-4 shadow-sm border p-3 flex-shrink-0">
-                        <div className="d-flex justify-content-between align-items-center mb-2.5">
-                          <h3 className="project-card-heading mb-0 d-flex align-items-center gap-1.5">
-                            <i className="bi bi-lightning-charge-fill text-warning"></i>Ações e Gerenciamento
-                          </h3>
-                        </div>
-                        <div className="row g-2">
-                          <div className="col-6">
-                            <button
-                              type="button"
-                              className="project-action-tile project-action-stage w-100"
-                              onClick={(e) => abrirModalAcao('status', itemSelecionado, e)}
-                              title="Avançar fase ou alterar data manualmente"
-                            >
-                              <span className="project-action-icon"><i className="bi bi-check2-circle"></i></span>
-                              <span>Atualizar Etapa</span>
-                              <span className="text-muted" style={{ fontSize: '0.67rem', fontWeight: 500 }}>Avançar fase</span>
-                            </button>
-                          </div>
-                          <div className="col-6">
-                            <button
-                              type="button"
-                              className="project-action-tile project-action-cost w-100"
-                              onClick={(e) => abrirModalAcao('detalhes_alteracao', itemSelecionado, e)}
-                              title="Ver relatório financeiro da alteração"
-                            >
-                              <span className="project-action-icon"><i className="bi bi-currency-dollar"></i></span>
-                              <span>Custos da Solicitação</span>
-                              <span className="text-muted" style={{ fontSize: '0.67rem', fontWeight: 500 }}>Relatório financeiro</span>
-                            </button>
-                          </div>
+                      <section style={{ padding: '18px', border: '1px solid #e2e8f0', borderRadius: '14px', background: '#ffffff', flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', minHeight: '190px' }}>
+                        <h3 style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', margin: '0 0 14px', color: '#334155', fontSize: '13px', fontWeight: 700 }}>
+                          <i className="bi bi-lightning-charge-fill" style={{ color: '#d97706' }}></i>
+                          AÇÕES E GERENCIAMENTO
+                        </h3>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
+                          <button
+                            type="button"
+                            className="gabarito-alteracao-action"
+                            onClick={(e) => abrirModalAcao('status', itemSelecionado, e)}
+                            title="Avançar fase ou alterar data manualmente"
+                            style={{ padding: '16px', borderRadius: '12px', border: '1px solid #e2e8f0', background: '#ffffff', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '8px', color: '#1e293b', textAlign: 'left', cursor: 'pointer', transition: 'border-color 0.18s ease, background 0.18s ease' }}
+                          >
+                            <i className="bi bi-check2-circle" style={{ color: '#2563eb', fontSize: '18px' }}></i>
+                            <span style={{ fontSize: '13px', fontWeight: 700 }}>Atualizar Etapa</span>
+                            <span style={{ color: '#64748b', fontSize: '11px' }}>Avançar fase</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="gabarito-alteracao-action"
+                            onClick={(e) => abrirModalAcao('detalhes_alteracao', itemSelecionado, e)}
+                            title="Ver relatório financeiro da alteração"
+                            style={{ padding: '16px', borderRadius: '12px', border: '1px solid #e2e8f0', background: '#ffffff', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '8px', color: '#1e293b', textAlign: 'left', cursor: 'pointer', transition: 'border-color 0.18s ease, background 0.18s ease' }}
+                          >
+                            <i className="bi bi-currency-dollar" style={{ color: '#059669', fontSize: '18px' }}></i>
+                            <span style={{ fontSize: '13px', fontWeight: 700 }}>Custos da Solicitação</span>
+                            <span style={{ color: '#64748b', fontSize: '11px' }}>Relatório financeiro</span>
+                          </button>
                         </div>
                       </section>
-
                     </div>
                   </div>
                 )}
@@ -5417,8 +7474,31 @@ export const Gabaritos = () => {
                 {modalAcao === 'historico_alteracoes' && itemSelecionado && (
                   <div className="row g-4">
                     <div className="col-12">
-                      <div className="mb-4">
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '12px', flexWrap: 'wrap' }}>
                         <h6 className="fw-bold text-secondary mb-0 text-uppercase" style={{ letterSpacing: '0.5px' }}>Linha do Tempo de Intervenções</h6>
+                        <button
+                          type="button"
+                          onClick={abrirNovaAlteracaoDoHistorico}
+                          style={{
+                            height: '34px',
+                            padding: '0 14px',
+                            border: '1px solid #fde68a',
+                            borderRadius: '9px',
+                            background: '#fffbeb',
+                            color: '#92400e',
+                            fontSize: '12.5px',
+                            fontWeight: 600,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '6px',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <i className="bi bi-plus-lg" aria-hidden="true"></i>
+                          Nova Alteração
+                        </button>
                       </div>
                       <div className="bg-white p-4 p-md-5 rounded-4 shadow-sm border border-secondary border-opacity-25">
                         {itemSelecionado.listaAlteracoes && itemSelecionado.listaAlteracoes.length > 0 ? (
@@ -5491,6 +7571,25 @@ export const Gabaritos = () => {
                             <i className="bi bi-inbox text-muted mb-3" style={{ fontSize: '3.5rem', opacity: 0.5 }}></i>
                             <h5 className="fw-bold text-muted">Nenhuma alteração registrada para este gabarito.</h5>
                             <p className="text-muted">A peça ainda se encontra no seu projeto original base (Rev 00).</p>
+                            <button
+                              type="button"
+                              onClick={abrirNovaAlteracaoDoHistorico}
+                              style={{
+                                height: '36px',
+                                marginTop: '14px',
+                                padding: '0 14px',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '9px',
+                                background: '#ffffff',
+                                color: '#334155',
+                                fontSize: '12.5px',
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              <i className="bi bi-plus-lg me-2" aria-hidden="true"></i>
+                              Registrar Primeira Alteração
+                            </button>
                           </div>
                         )}
                       </div>
@@ -5637,6 +7736,7 @@ export const Gabaritos = () => {
 
               {modalAcao === 'painel' ? (
                 <div
+                  className="app-modal-footer"
                   style={{
                     padding: '12px 20px',
                     backgroundColor: '#ffffff',
@@ -5689,15 +7789,22 @@ export const Gabaritos = () => {
                   </button>
                 </div>
               ) : (
-                <div className="card-footer bg-white py-3 px-4 px-md-5 border-top flex-shrink-0 d-flex justify-content-between align-items-center" style={{ borderBottomLeftRadius: isHoursModal ? '20px' : '16px', borderBottomRightRadius: isHoursModal ? '20px' : '16px', zIndex: 11 }}>
-                  <div className="d-flex gap-3">
+                <div className={`app-modal-footer card-footer bg-white py-3 px-4 px-md-5 border-top flex-shrink-0 d-flex justify-content-between align-items-center${modalAcao === 'relatorios' ? ' report-builder-footer' : ''}${isHoursModal ? ' app-hours-modal-footer' : ''}`} style={{ padding: modalAcao === 'painel_alteracao' ? '14px 20px' : undefined, borderTop: modalAcao === 'painel_alteracao' ? '1px solid #f1f5f9' : undefined, background: '#ffffff', borderBottomLeftRadius: isHoursModal ? '20px' : '16px', borderBottomRightRadius: isHoursModal ? '20px' : '16px', flexShrink: 0, zIndex: 11 }}>
+                  <div className="d-flex gap-3 align-items-center" style={{ minWidth: 0 }}>
+                    {modalAcao === 'relatorios' && (
+                      <span style={{ color: '#64748b', fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
+                        {filtroRel.fonteDados === 'fechamento'
+                          ? `${itensFechamentoSelecionadosLista.length} itens serão exportados · ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(resumoFechamento.valorTotal)}`
+                          : `${processarDadosRelatorio().length} registros serão exportados`}
+                      </span>
+                    )}
                     {modalAcao === 'painel_alteracao' && (
                       <>
-                        <button className="btn btn-outline-secondary fw-bold px-4 shadow-sm transition-all d-inline-flex align-items-center gap-2" style={{ borderRadius: '10px' }} onClick={(e) => abrirModalAcao('editar_alteracao', null, e)}>
+                        <button className="btn btn-outline-secondary fw-bold shadow-sm transition-all d-inline-flex align-items-center" style={{ height: '36px', padding: '0 14px', borderRadius: '9px', fontSize: '13px', gap: '8px' }} onClick={(e) => abrirModalAcao('editar_alteracao', null, e)}>
                           <i className="bi bi-pencil"></i>
                           <span>Editar</span>
                         </button>
-                        <button className="btn btn-outline-danger fw-bold px-4 shadow-sm transition-all d-inline-flex align-items-center gap-2" style={{ borderRadius: '10px' }} onClick={(e) => abrirModalAcao('excluir_alteracao', null, e)}>
+                        <button className="btn btn-outline-danger fw-bold shadow-sm transition-all d-inline-flex align-items-center" style={{ height: '36px', padding: '0 14px', borderRadius: '9px', fontSize: '13px', gap: '8px' }} onClick={(e) => abrirModalAcao('excluir_alteracao', null, e)}>
                           <i className="bi bi-trash"></i>
                           <span>Excluir</span>
                         </button>
@@ -5705,22 +7812,37 @@ export const Gabaritos = () => {
                     )}
                   </div>
 
-                  <div className="d-flex gap-3">
+                  <div className="d-flex gap-2 gap-md-3 flex-wrap justify-content-end">
                     {modalAcao === 'painel_alteracao' ? (
-                      <button className="btn btn-primary fw-bold px-5 shadow-sm transition-all d-inline-flex align-items-center gap-2" style={{ borderRadius: '10px' }} onClick={() => setModalAcao(null)}>
+                      <button className="btn btn-primary fw-bold shadow-sm transition-all d-inline-flex align-items-center justify-content-center" style={modalAcao === 'painel_alteracao' ? { height: '36px', padding: '0 18px', borderRadius: '9px', fontSize: '13px', fontWeight: 600, gap: '8px' } : { borderRadius: '10px' }} onClick={() => setModalAcao(null)}>
                         <span>Fechar Janela</span>
                       </button>
                     ) : isHoursModal ? (
-                      <button type="button" className="btn btn-primary fw-bold px-5 shadow-sm transition-all" onClick={handleVoltar}>Concluir / Voltar</button>
+                      <button type="button" className="btn btn-primary fw-bold px-5 shadow-sm transition-all horas-modal-footer-action" onClick={handleVoltar}>Concluir / Voltar</button>
                     ) : modalAcao === 'detalhes' || modalAcao === 'historico_alteracoes' || modalAcao === 'detalhes_alteracao' ? (
-                      <button className="btn btn-primary fw-bold px-5 shadow-sm transition-all" onClick={handleVoltar}>Voltar</button>
+                      <button type="button" className="btn btn-primary fw-bold px-5 shadow-sm transition-all gabarito-cost-footer-btn" onClick={handleVoltar}>Voltar</button>
                     ) : modalAcao === 'relatorios' ? (
                       <>
-                        <button className="btn bg-white border border-secondary border-opacity-25 text-dark fw-bold px-4 shadow-sm transition-all hover-bg-light" onClick={() => setModalAcao(null)}>Cancelar</button>
-                        <button className="btn btn-success fw-bold px-4 shadow-sm transition-all" onClick={exportarCSV}>
-                          <i className="bi bi-filetype-csv me-2"></i> Gerar CSV
+                        <button className="btn bg-white border border-secondary border-opacity-25 text-dark fw-bold px-4 shadow-sm transition-all hover-bg-light" disabled={exportandoExcel || (filtroRel.fonteDados === 'fechamento' && itensFechamentoSelecionadosLista.length === 0)} onClick={() => setModalAcao(null)}>Cancelar</button>
+                        <button
+                          type="button"
+                          className="btn btn-success fw-bold px-4 shadow-sm transition-all d-inline-flex align-items-center justify-content-center"
+                          disabled={exportandoExcel || (filtroRel.fonteDados === 'fechamento' && itensFechamentoSelecionadosLista.length === 0)}
+                          onClick={() => void exportarExcel()}
+                        >
+                          {exportandoExcel ? (
+                            <>
+                              <span className="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                              <span>Gerando Excel...</span>
+                            </>
+                          ) : (
+                            <>
+                              <i className="bi bi-file-earmark-spreadsheet me-2"></i>
+                              <span>Gerar Excel</span>
+                            </>
+                          )}
                         </button>
-                        <button className="btn btn-primary fw-bold px-4 shadow-sm transition-all" onClick={exportarPDF}>
+                        <button className="btn btn-primary fw-bold px-4 shadow-sm transition-all" disabled={exportandoExcel || (filtroRel.fonteDados === 'fechamento' && itensFechamentoSelecionadosLista.length === 0)} onClick={exportarPDF}>
                           <i className="bi bi-filetype-pdf me-2"></i> Gerar PDF
                         </button>
                       </>
@@ -5728,14 +7850,16 @@ export const Gabaritos = () => {
                       <>
                         <button
                           type="button"
-                          className="btn bg-white px-4 py-2 rounded-3 fw-bold transition-all shadow-none"
+                          className={`btn bg-white px-4 py-2 rounded-3 fw-bold transition-all shadow-none${modalAcao === 'nova_alteracao_global' ? ' alt-modal-cancel' : ''}`}
                           style={{ border: '1px solid #cbd5e1', color: '#334155', fontSize: '0.86rem' }}
                           onClick={handleVoltar}
                         >
                           Cancelar
                         </button>
                         <button
-                          className={`btn fw-bold px-4 py-2 rounded-3 shadow-sm transition-all d-inline-flex align-items-center gap-2 ${modalAcao === 'excluir_alteracao' || modalAcao === 'excluir_gabarito' ? 'btn-danger' : 'btn-primary'}`}
+                          type="button"
+                          className={`btn fw-bold px-4 py-2 rounded-3 shadow-sm transition-all d-inline-flex align-items-center gap-2 ${modalAcao === 'excluir_alteracao' || modalAcao === 'excluir_gabarito' ? 'btn-danger' : 'btn-primary'}${modalAcao === 'nova_alteracao_global' ? ' alt-modal-confirm' : ''}`}
+                          disabled={modalAcao === 'nova_alteracao_global' && salvandoNovaAlteracao}
                           style={{ fontSize: '0.86rem' }}
                           onClick={handleSalvarAcao}
                         >
@@ -5751,6 +7875,11 @@ export const Gabaritos = () => {
                             </>
                           ) : modalAcao === 'excluir_alteracao' || modalAcao === 'excluir_gabarito' ? (
                             'Sim, Excluir'
+                          ) : modalAcao === 'nova_alteracao_global' && salvandoNovaAlteracao ? (
+                            <>
+                              <span className="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                              <span>Salvando...</span>
+                            </>
                           ) : (
                             'Confirmar Ação'
                           )}
@@ -5766,18 +7895,18 @@ export const Gabaritos = () => {
 
         {imagemPreviewFullScreen && createPortal(
           <div
-            style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.85)', zIndex: 1060, display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(5px)' }}
+            style={{ position: 'fixed', inset: 0, padding: '16px', backgroundColor: 'rgba(15, 23, 42, 0.85)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', backdropFilter: 'blur(5px)', boxSizing: 'border-box' }}
             onClick={() => setImagemPreviewFullScreen(null)}
           >
             <div className="position-relative" onClick={(e) => e.stopPropagation()}>
               <button
                 className="btn btn-light position-absolute rounded-circle shadow d-flex align-items-center justify-content-center"
-                style={{ top: '-15px', right: '-15px', width: '35px', height: '35px', zIndex: 1061 }}
+                style={{ top: '-14px', right: '-14px', width: '35px', height: '35px', zIndex: 10000 }}
                 onClick={() => setImagemPreviewFullScreen(null)}
               >
                 <i className="bi bi-x-lg"></i>
               </button>
-              <img src={imagemPreviewFullScreen} alt="Preview" style={{ maxWidth: '90vw', maxHeight: '90vh', borderRadius: '8px', objectFit: 'contain', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)' }} />
+              <img src={imagemPreviewFullScreen} alt="Preview" style={{ maxWidth: 'min(92vw, 1200px)', maxHeight: 'calc(100dvh - 48px)', borderRadius: '8px', objectFit: 'contain', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)' }} />
             </div>
           </div>,
           document.body

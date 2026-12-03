@@ -1,0 +1,232 @@
+.app-hours-modal-dialog .horas-modal-header-action {
+  border-radius: 8px !important;
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-hours-modal-dialog .horas-modal-header-action:hover {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+  filter: brightness(0.88);
+}
+
+.app-hours-modal-dialog .horas-modal-header-action:active {
+  transform: scale(0.92);
+}
+
+.app-hours-modal-dialog .horas-modal-tabs button {
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.app-hours-modal-dialog .horas-modal-tabs button:not(.active-filter-btn):hover {
+  background: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+.app-hours-modal-dialog .horas-modal-tabs button:active {
+  transform: scale(0.97);
+}
+
+.app-hours-modal-dialog .horas-modal-tabs > .position-absolute {
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25) !important;
+}
+
+.app-hours-modal-dialog .horas-modal-calendar .airbnb-cal-nav-btn {
+  border-radius: 8px;
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.app-hours-modal-dialog .horas-modal-calendar .airbnb-cal-nav-btn:hover:not(:disabled) {
+  border-color: #cbd5e1 !important;
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+  transform: none;
+}
+
+.app-hours-modal-dialog .horas-modal-calendar .airbnb-cal-nav-btn:active:not(:disabled) {
+  transform: scale(0.9);
+}
+
+.app-hours-modal-dialog .horas-modal-calendar .airbnb-cal-btn {
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.app-hours-modal-dialog .horas-modal-calendar .airbnb-cal-btn:not(.airbnb-cal-btn-selected):hover:not(:disabled) {
+  transform: scale(1.08);
+  border-color: transparent !important;
+  background-color: #eff6ff !important;
+  color: #1d4ed8 !important;
+  box-shadow: none !important;
+}
+
+.app-hours-modal-dialog .horas-modal-calendar .airbnb-cal-btn-selected {
+  background-color: #2563eb !important;
+  border-color: #2563eb !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.3) !important;
+}
+
+.app-hours-modal-dialog .horas-modal-calendar .airbnb-cal-btn-selected:active {
+  transform: scale(0.92);
+}
+
+.app-hours-modal-dialog .horas-modal-primary-action,
+.app-hours-modal-dialog .horas-modal-footer-action,
+.app-hours-modal-dialog .horas-modal-utility-action,
+.app-hours-modal-dialog .horas-modal-zero-button {
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-hours-modal-dialog .horas-modal-primary-action:hover:not(:disabled),
+.app-hours-modal-dialog .horas-modal-footer-action:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background-color: #1d4ed8;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28);
+}
+
+.app-hours-modal-dialog .horas-modal-primary-action:active:not(:disabled),
+.app-hours-modal-dialog .horas-modal-footer-action:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+}
+
+.app-hours-modal-dialog .horas-modal-primary-action:disabled,
+.app-hours-modal-dialog .horas-modal-footer-action:disabled {
+  cursor: not-allowed;
+  box-shadow: none;
+  transform: none;
+}
+
+.app-hours-modal-dialog .horas-modal-utility-action:hover:not(:disabled),
+.app-hours-modal-dialog .horas-modal-zero-button:hover:not(:disabled) {
+  border-color: #cbd5e1 !important;
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+.app-hours-modal-dialog .horas-modal-utility-action:active:not(:disabled),
+.app-hours-modal-dialog .horas-modal-zero-button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.app-hours-modal-dialog .horas-modal-focused-input,
+.app-hours-modal-dialog .gabarito-hours-time,
+.app-hours-modal-dialog .input-group {
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-hours-modal-dialog .horas-modal-focused-input:focus,
+.app-hours-modal-dialog .gabarito-hours-time:focus-within,
+.app-hours-modal-dialog .input-group:focus-within {
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12) !important;
+  outline: none;
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row {
+  width: 100%;
+  border: 1.5px solid #e2e8f0;
+  background: #ffffff;
+  text-align: left;
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row--projeto.is-active {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row--cadastro.is-active {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row--montagem.is-active {
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row:not(.is-active):hover {
+  transform: translateY(-1px);
+  border-color: #cbd5e1;
+  background: #f8fafc;
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.05);
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row--projeto.is-active:hover {
+  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.1);
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row--cadastro.is-active:hover {
+  box-shadow: 0 3px 8px rgba(71, 85, 105, 0.1);
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row--montagem.is-active:hover {
+  box-shadow: 0 3px 8px rgba(220, 38, 38, 0.1);
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row:active {
+  transform: scale(0.985);
+}
+
+.app-hours-modal-dialog .horas-modal-stage-row:focus-visible,
+.app-hours-modal-dialog .horas-modal-utility-action:focus-visible,
+.app-hours-modal-dialog .horas-modal-zero-button:focus-visible,
+.app-hours-modal-dialog .horas-modal-primary-action:focus-visible,
+.app-hours-modal-dialog .horas-modal-footer-action:focus-visible {
+  outline: 3px solid rgba(37, 99, 235, 0.2);
+  outline-offset: 2px;
+}
+
+.app-hours-modal-dialog .horas-modal-stage-badge {
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: horas-modal-badge-in 0.18s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.app-hours-modal-dialog .horas-modal-total-pill {
+  transition: all 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-hours-modal-dialog .horas-modal-total-pill.is-positive {
+  background-color: #dbeafe !important;
+  color: #1d4ed8 !important;
+}
+
+.app-hours-modal-dialog .horas-modal-reactive-value,
+.app-hours-modal-dialog .horas-modal-reactive-icon,
+.app-hours-modal-dialog .horas-modal-reactive-cost {
+  animation: horas-modal-value-update 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes horas-modal-badge-in {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes horas-modal-value-update {
+  from {
+    opacity: 0.55;
+    transform: scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-hours-modal-dialog *,
+  .app-hours-modal-dialog *::before,
+  .app-hours-modal-dialog *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

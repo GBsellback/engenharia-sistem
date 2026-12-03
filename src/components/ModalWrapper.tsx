@@ -37,15 +37,30 @@ export const ModalWrapper: React.FC<ModalWrapperProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[1200] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm transition-opacity"
-      style={{ zIndex: 1200 }}
+      className="app-modal-overlay fixed inset-0 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm transition-opacity"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '16px',
+        boxSizing: 'border-box',
+        zIndex: 1200,
+      }}
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
-        className={`modal-wrapper-card ${className}`.trim()}
-        style={style}
+        className={`modal-wrapper-card app-adaptive-modal ${className}`.trim()}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          maxHeight: 'calc(100dvh - 32px)',
+          overflow: 'hidden',
+          ...style,
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         {children}

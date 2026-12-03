@@ -27,10 +27,21 @@ export const ModalOp: React.FC<ModalOpProps> = ({
     <ModalWrapper
       isOpen={isOpen}
       onClose={onClose}
-      className="modal-content bg-white border-0 shadow-lg rounded-4 hc-form-modal overflow-hidden"
-      style={{ width: '100%', maxWidth: '640px', animation: 'slideDownControl 0.2s ease-out' }}
+      className="modal-content bg-white border-0 shadow-lg rounded-4 hc-form-modal d-flex flex-column overflow-hidden"
+      style={{
+        width: 'min(94vw, 640px)',
+        maxWidth: '640px',
+        maxHeight: 'calc(100dvh - 32px)',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        animation: 'slideDownControl 0.2s ease-out',
+      }}
     >
-      <div className="px-4 py-3 d-flex align-items-center justify-content-between bg-white" style={{ borderBottom: '1px solid #cbd5e1' }}>
+      <div
+        className="app-modal-header px-4 py-3 d-flex align-items-center justify-content-between bg-white flex-shrink-0"
+        style={{ borderBottom: '1px solid #cbd5e1', flexShrink: 0 }}
+      >
         <div className="d-flex align-items-center gap-3">
           <div
             className="d-flex align-items-center justify-content-center flex-shrink-0"
@@ -50,7 +61,10 @@ export const ModalOp: React.FC<ModalOpProps> = ({
         <button type="button" className="btn-close shadow-none" onClick={onClose} aria-label="Fechar"></button>
       </div>
 
-      <div className="modal-body p-4">
+      <div
+        className="modal-body app-modal-body app-modal-scroll p-4"
+        style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}
+      >
         <form onSubmit={(e) => onSave(e, formOp)} id="formOp">
           <div className="row g-3">
             <div className="col-md-6">
@@ -112,8 +126,8 @@ export const ModalOp: React.FC<ModalOpProps> = ({
       </div>
 
       <div
-        className="px-4 py-3 d-flex align-items-center justify-content-end gap-2"
-        style={{ backgroundColor: '#f8fafc', borderTop: '1px solid #cbd5e1' }}
+        className="app-modal-footer px-4 py-3 d-flex align-items-center justify-content-end gap-2 flex-shrink-0"
+        style={{ backgroundColor: '#f8fafc', borderTop: '1px solid #cbd5e1', flexShrink: 0 }}
       >
         <button
           type="button"

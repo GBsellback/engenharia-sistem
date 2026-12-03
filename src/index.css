@@ -82,6 +82,12 @@ body,
   --bs-modal-header-border-width: var(--bs-border-width);
   --bs-modal-title-line-height: 1.5;
   --bs-modal-footer-gap: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 /* ==========================================================================
@@ -1836,20 +1842,107 @@ body,
   z-index: 9999 !important;
 }
 
+.app-modal-overlay,
 .app-modal-backdrop {
   position: fixed !important;
   inset: 0 !important;
   width: 100vw !important;
   height: 100vh !important;
-  background-color: rgba(15, 23, 42, 0.65) !important;
+  height: 100dvh !important;
+  background-color: rgba(15, 23, 42, 0.6) !important;
   backdrop-filter: blur(4px) !important;
-  z-index: 1060 !important;
+  -webkit-backdrop-filter: blur(4px) !important;
+  z-index: 1060;
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
-  padding: 1rem !important;
-  overflow-y: auto !important;
+  padding: 16px !important;
+  overflow: hidden !important;
   box-sizing: border-box !important;
+}
+
+.app-adaptive-modal {
+  display: flex !important;
+  flex-direction: column !important;
+  max-height: calc(100vh - 32px) !important;
+  max-height: calc(100dvh - 32px) !important;
+  overflow: hidden !important;
+  box-sizing: border-box !important;
+}
+
+.app-modal-header,
+.app-modal-footer,
+.modal-wrapper-card>.card-header,
+.modal-wrapper-card>.card-footer,
+.modal-wrapper-card>.modal-header,
+.modal-wrapper-card>.modal-footer {
+  flex-shrink: 0 !important;
+}
+
+.comment-ctx-menu {
+  border-radius: 12px;
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  padding: 5px;
+  min-width: 186px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: commentCtxFadeIn 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+  user-select: none;
+}
+
+@keyframes commentCtxFadeIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.comment-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: none;
+  background-color: transparent;
+  color: #0f172a;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.comment-ctx-item:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+.comment-ctx-item--danger {
+  color: #dc2626;
+}
+
+.comment-ctx-item--danger:hover {
+  background-color: #fef2f2;
+  color: #b91c1c;
+}
+
+.app-modal-body,
+.modal-wrapper-card>.modal-body,
+.modal-wrapper-card>.card-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
 }
 
 @keyframes slideDownControl {
@@ -1864,31 +1957,241 @@ body,
   }
 }
 
-/* Barra de rolagem suave e fina para listas e modais */
-.custom-scrollbar {
-  scrollbar-width: thin;
-  scrollbar-color: #cbd5e1 transparent;
+/* Barra de rolagem suave, fina e discreta (6px, trilho transparente) para listas e modais */
+.custom-scrollbar,
+.app-modal-scroll,
+.app-modal-body,
+.modal-wrapper-card>.modal-body,
+.modal-wrapper-card>.card-body {
   scroll-behavior: smooth;
 }
 
-.custom-scrollbar::-webkit-scrollbar {
+.custom-scrollbar::-webkit-scrollbar,
+.app-modal-scroll::-webkit-scrollbar,
+.app-modal-body::-webkit-scrollbar,
+.modal-wrapper-card>.modal-body::-webkit-scrollbar,
+.modal-wrapper-card>.card-body::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: #f8fafc;
-  border-radius: 9999px;
+.custom-scrollbar::-webkit-scrollbar-track,
+.app-modal-scroll::-webkit-scrollbar-track,
+.app-modal-body::-webkit-scrollbar-track,
+.modal-wrapper-card>.modal-body::-webkit-scrollbar-track,
+.modal-wrapper-card>.card-body::-webkit-scrollbar-track {
+  background: transparent;
 }
 
-.custom-scrollbar::-webkit-scrollbar-thumb {
+.custom-scrollbar::-webkit-scrollbar-thumb,
+.app-modal-scroll::-webkit-scrollbar-thumb,
+.app-modal-body::-webkit-scrollbar-thumb,
+.modal-wrapper-card>.modal-body::-webkit-scrollbar-thumb,
+.modal-wrapper-card>.card-body::-webkit-scrollbar-thumb {
   background-color: #cbd5e1;
-  border-radius: 9999px;
+  border-radius: 999px;
   transition: background-color 0.2s ease;
 }
 
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+.custom-scrollbar::-webkit-scrollbar-thumb:hover,
+.app-modal-scroll::-webkit-scrollbar-thumb:hover,
+.app-modal-body::-webkit-scrollbar-thumb:hover,
+.modal-wrapper-card>.modal-body::-webkit-scrollbar-thumb:hover,
+.modal-wrapper-card>.card-body::-webkit-scrollbar-thumb:hover {
   background-color: #94a3b8;
+}
+
+/* ==========================================================================
+   COMPACTAÇÃO AUTOMÁTICA EM TELAS BAIXAS / NOTEBOOKS / ZOOM 125%
+   Garante visibilidade integral de cabeçalho e rodapé mesmo com barra de tarefas fixa
+   ========================================================================== */
+@media (max-height: 780px) {
+
+  .app-modal-overlay,
+  .app-modal-backdrop,
+  .confirm-modal-backdrop,
+  .project-form-backdrop,
+  .project-cost-modal-backdrop,
+  .project-hours-summary-backdrop,
+  .project-delete-backdrop {
+    padding: 10px !important;
+  }
+
+  .modal-wrapper-card,
+  .app-adaptive-modal,
+  .project-edit-form,
+  .project-cost-modal,
+  .project-hours-summary-dialog,
+  .project-delete-dialog {
+    max-height: calc(100vh - 20px) !important;
+    max-height: calc(100dvh - 20px) !important;
+  }
+
+  .kanban-task-modal-dialog {
+    height: calc(100vh - 20px) !important;
+    height: calc(100dvh - 20px) !important;
+    max-height: calc(100vh - 20px) !important;
+    max-height: calc(100dvh - 20px) !important;
+  }
+
+  .app-modal-header,
+  .app-modal-footer,
+  .modal-wrapper-card>.card-header,
+  .modal-wrapper-card>.card-footer,
+  .modal-wrapper-card>.modal-header,
+  .modal-wrapper-card>.modal-footer,
+  .project-form-header,
+  .project-form-footer {
+    padding: 10px 16px !important;
+  }
+
+  .app-modal-body,
+  .modal-wrapper-card>.modal-body,
+  .modal-wrapper-card>.card-body {
+    padding: 12px 16px !important;
+  }
+
+  .um-panel-grid {
+    gap: 10px !important;
+  }
+
+  .um-panel-col {
+    gap: 10px !important;
+  }
+
+  .um-panel-card {
+    padding: 10px 14px !important;
+    gap: 8px !important;
+  }
+
+  .um-photo-grid {
+    gap: 10px !important;
+    padding-bottom: 8px !important;
+  }
+
+  .um-photo-thumb,
+  .um-photo-thumb img {
+    height: 76px !important;
+  }
+
+  .um-photo-thumb--square {
+    width: 76px !important;
+    height: 76px !important;
+  }
+
+  .um-upload-dropzone {
+    min-height: 76px !important;
+    padding: 6px !important;
+  }
+
+  .um-upload-dropzone img {
+    height: 62px !important;
+  }
+
+  .app-modal-body textarea,
+  .modal-wrapper-card textarea,
+  .project-form-body textarea {
+    min-height: 64px !important;
+  }
+
+  .project-form-card {
+    padding: 12px 14px !important;
+  }
+
+  .project-form-grid {
+    gap: 10px !important;
+  }
+
+  .project-form-upload {
+    min-height: 148px !important;
+    padding: 10px !important;
+    gap: 8px !important;
+  }
+
+  .project-form-preview {
+    min-height: 90px !important;
+    max-height: 136px !important;
+  }
+
+  .app-hours-grid-row {
+    min-height: 0 !important;
+  }
+}
+
+@media (max-height: 680px) {
+
+  .app-modal-overlay,
+  .app-modal-backdrop,
+  .confirm-modal-backdrop,
+  .project-form-backdrop,
+  .project-cost-modal-backdrop,
+  .project-hours-summary-backdrop,
+  .project-delete-backdrop {
+    padding: 8px !important;
+  }
+
+  .modal-wrapper-card,
+  .app-adaptive-modal,
+  .project-edit-form,
+  .project-cost-modal,
+  .project-hours-summary-dialog,
+  .project-delete-dialog {
+    max-height: calc(100vh - 16px) !important;
+    max-height: calc(100dvh - 16px) !important;
+  }
+
+  .kanban-task-modal-dialog {
+    height: calc(100vh - 16px) !important;
+    height: calc(100dvh - 16px) !important;
+    max-height: calc(100vh - 16px) !important;
+    max-height: calc(100dvh - 16px) !important;
+  }
+
+  .app-modal-header,
+  .app-modal-footer,
+  .modal-wrapper-card>.card-header,
+  .modal-wrapper-card>.card-footer,
+  .modal-wrapper-card>.modal-header,
+  .modal-wrapper-card>.modal-footer,
+  .project-form-header,
+  .project-form-footer {
+    padding: 8px 14px !important;
+  }
+
+  .app-modal-body,
+  .modal-wrapper-card>.modal-body,
+  .modal-wrapper-card>.card-body {
+    padding: 10px 14px !important;
+  }
+
+  .um-panel-grid,
+  .um-panel-col {
+    gap: 8px !important;
+  }
+
+  .um-panel-card {
+    padding: 8px 12px !important;
+    gap: 6px !important;
+  }
+
+  .um-photo-thumb,
+  .um-photo-thumb img {
+    height: 64px !important;
+  }
+
+  .um-photo-thumb--square {
+    width: 64px !important;
+    height: 64px !important;
+  }
+
+  .um-action-btn {
+    padding: 6px 6px !important;
+  }
+
+  .um-time-card {
+    padding: 8px 10px !important;
+    gap: 5px !important;
+  }
 }
 
 /* Airbnb DatePicker & Header styling */
@@ -2053,4 +2356,54 @@ body,
 .card-list-item:hover .btn-action-circle {
   background-color: #e2e8f0;
   color: #334155;
+}
+
+/* Interatividade tátil padronizada para botões de ação em modais de detalhamento/custos */
+.gabarito-cost-header-btn {
+  background-color: #f8fafc !important;
+  border: 1px solid #e2e8f0 !important;
+  color: #475569 !important;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease, transform 0.12s ease !important;
+}
+
+.gabarito-cost-header-btn:hover {
+  background-color: #f1f5f9 !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+.gabarito-cost-header-btn:active {
+  background-color: #e2e8f0 !important;
+  transform: scale(0.94);
+}
+
+.gabarito-cost-close-btn {
+  border-radius: 8px;
+  padding: 0.45rem !important;
+  transition: background-color 0.16s ease, opacity 0.16s ease, transform 0.12s ease !important;
+}
+
+.gabarito-cost-close-btn:hover {
+  background-color: #f1f5f9;
+  opacity: 1 !important;
+}
+
+.gabarito-cost-close-btn:active {
+  background-color: #e2e8f0;
+  transform: scale(0.93);
+}
+
+.gabarito-cost-footer-btn {
+  border-radius: 10px !important;
+  transition: background-color 0.16s ease, box-shadow 0.16s ease, transform 0.12s ease !important;
+}
+
+.gabarito-cost-footer-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(37, 99, 235, 0.24) !important;
+}
+
+.gabarito-cost-footer-btn:active {
+  transform: translateY(0) scale(0.97);
+  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.2) !important;
 }

@@ -2,9 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useFloating, autoUpdate, offset, flip, shift, size, useDismiss, useInteractions } from '@floating-ui/react';
 import toast from 'react-hot-toast';
-import DatePicker from 'react-datepicker';
-import 'react-datepicker/dist/react-datepicker.css';
-import { ptBR } from 'date-fns/locale';
 import { eachDayOfInterval, isWeekend } from 'date-fns';
 import { formatCurrencyInput, parseCurrencyInput } from '../utils/currency';
 import { SlidingTabs } from '../components/SlidingTabs';
@@ -13,6 +10,8 @@ import { IsolatedTimeInput } from '../components/IsolatedTimeInput';
 import { StatusBadge } from '../components/StatusBadge';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { ModalWrapper } from '../components/ModalWrapper';
+import { useContextMenu, type ContextMenuItem } from '../components/ContextMenuContext';
+import './ApontamentoHoras.css';
 
 const meses = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 const diasSemana = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
@@ -60,7 +59,7 @@ const SmartPopover = ({ isOpen, onClose, trigger, children, matchWidth = false, 
         {trigger}
       </div>
       {isOpen && createPortal(
-        <div ref={refs.setFloating} style={{ ...floatingStyles, zIndex: 1260 }} {...getFloatingProps()}>
+        <div ref={refs.setFloating} style={{ ...floatingStyles, zIndex: 9999 }} {...getFloatingProps()}>
           {children}
         </div>,
         document.body
@@ -70,7 +69,7 @@ const SmartPopover = ({ isOpen, onClose, trigger, children, matchWidth = false, 
 };
 
 type StatusProjeto = 'Projeto' | 'Fabricação/Execução' | 'Concluído';
-type CategoriaHoras = 'Projeto' | 'Cadastro' | 'Execucao';
+type CategoriaHoras = 'Projeto' | 'Cadastro' | 'Montagem';
 
 interface ProjetoMelhoria {
   id: number;
@@ -80,23 +79,16 @@ interface ProjetoMelhoria {
   miniatura_url: string | null;
   status_atual: StatusProjeto;
   custo_material: number;
-  horas: number;
   horas_projeto: number;
   horas_cadastro: number;
-  horas_execucao: number;
+  horas_montagem: number;
+  horas_total: number;
   custo_mao_obra: number;
   valor_imobilizado: number;
   data_criacao: string;
-}
-
-interface Apontamento {
-  id: number;
-  categoria: CategoriaHoras;
-  data_apontamento: string;
-  hora_inicio: string;
-  hora_fim: string;
-  horas: number;
-  observacao: string;
+  data_conclusao?: string | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 interface ProjetoForm {
@@ -112,14 +104,14 @@ const STATUS: StatusProjeto[] = ['Projeto', 'Fabricação/Execução', 'Concluí
 export const CATEGORIAS: { id: CategoriaHoras; label: string; icon: string }[] = [
   { id: 'Projeto', label: 'Projeto', icon: 'bi-rulers' },
   { id: 'Cadastro', label: 'Cadastro', icon: 'bi-keyboard' },
-  { id: 'Execucao', label: 'Montagem/Execução', icon: 'bi-fire' }
+  { id: 'Montagem', label: 'Montagem', icon: 'bi-fire' }
 ];
 const FORM_VAZIO: ProjetoForm = { referencia: '', titulo: '', descricao: '', miniatura_url: '', custo_material: '0.00' };
 const CUSTO_HORA = 60 * 1.4;
 
 const numero = (value: unknown) => Number(value) || 0;
 const totalHorasProjeto = (project: ProjetoMelhoria) =>
-  numero(project.horas_projeto) + numero(project.horas_cadastro) + numero(project.horas_execucao);
+  numero(project.horas_total);
 const moeda = (value: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value || 0);
 const horasHHMM = (value: number) => {
   const minutes = Math.round(numero(value) * 60);
@@ -153,51 +145,8 @@ const formularioSessaoVazio = () => {
   return { data: dateInput(), inicio: hora, fim: hora, observacao: '' };
 };
 
-const renderAirbnbCalendarHeader = ({
-  date,
-  decreaseMonth,
-  increaseMonth,
-  prevMonthButtonDisabled,
-  nextMonthButtonDisabled,
-}: {
-  date: Date;
-  decreaseMonth: () => void;
-  increaseMonth: () => void;
-  prevMonthButtonDisabled: boolean;
-  nextMonthButtonDisabled: boolean;
-}) => {
-  const monthName = date.toLocaleDateString('pt-BR', { month: 'long' });
-  const year = date.getFullYear();
-  return (
-    <div className="airbnb-header">
-      <button
-        type="button"
-        onClick={decreaseMonth}
-        disabled={prevMonthButtonDisabled}
-        className="airbnb-header-btn"
-        title="Mês anterior"
-        aria-label="Mês anterior"
-      >
-        <i className="bi bi-chevron-left" style={{ fontSize: '0.8rem' }}></i>
-      </button>
-      <span className="airbnb-header-title text-capitalize">
-        {monthName} {year}
-      </span>
-      <button
-        type="button"
-        onClick={increaseMonth}
-        disabled={nextMonthButtonDisabled}
-        className="airbnb-header-btn"
-        title="Próximo mês"
-        aria-label="Próximo mês"
-      >
-        <i className="bi bi-chevron-right" style={{ fontSize: '0.8rem' }}></i>
-      </button>
-    </div>
-  );
-};
-
 export const ProjetosMelhoria = () => {
+  const { showContextMenu } = useContextMenu();
   const [projetos, setProjetos] = useState<ProjetoMelhoria[]>([]);
   const [selected, setSelected] = useState<ProjetoMelhoria | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -224,21 +173,15 @@ export const ProjetosMelhoria = () => {
   const [escopoTexto, setEscopoTexto] = useState('');
   const [savingEscopo, setSavingEscopo] = useState(false);
   const [timeCategory, setTimeCategory] = useState<CategoriaHoras | null>(null);
-  const [apontamentos, setApontamentos] = useState<Apontamento[]>([]);
   const [sessionForm, setSessionForm] = useState(formularioSessaoVazio);
-  const [editingSprintId, setEditingSprintId] = useState<number | null>(null);
-  const [editingSprintData, setEditingSprintData] = useState<{ horaInicio: string; horaFim: string; observacao: string }>({ horaInicio: '', horaFim: '', observacao: '' });
-  const [hoursTab, setHoursTab] = useState<'auto' | 'manual'>('auto');
+  const [directHoursInput, setDirectHoursInput] = useState('');
+  const [hoursTab, setHoursTab] = useState<'auto' | 'manual' | 'definir'>('auto');
   const [dateRange, setDateRange] = useState<{ from?: Date; to?: Date }>();
   const [savingBatch, setSavingBatch] = useState(false);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('Todos');
   const [saving, setSaving] = useState(false);
-  const [pendingDelete, setPendingDelete] = useState<
-    | { type: 'project'; project: ProjetoMelhoria }
-    | { type: 'session'; session: Apontamento }
-    | null
-  >(null);
+  const [pendingDelete, setPendingDelete] = useState<{ type: 'project'; project: ProjetoMelhoria } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [statusFormData, setStatusFormData] = useState<{ status: StatusProjeto; data: string }>({ status: 'Projeto', data: dateInput() });
@@ -535,103 +478,94 @@ export const ProjetosMelhoria = () => {
     }
   };
 
-  const carregarApontamentos = async (project: ProjetoMelhoria, category: CategoriaHoras) => {
-    try {
-      const response = await fetch(`${API}/${project.id}/apontamentos?categoria=${encodeURIComponent(category)}`);
-      if (!response.ok) throw new Error(await responseError(response, 'Falha ao buscar apontamentos.'));
-      setApontamentos(await response.json());
-    } catch (error) {
-      console.error('Erro ao carregar apontamentos:', error);
-      toast.error(error instanceof Error ? error.message : 'Erro ao carregar apontamentos.');
-    }
+  const getHorasCategoriaProjeto = (project: ProjetoMelhoria, category: CategoriaHoras) => {
+    if (category === 'Projeto') return numero(project.horas_projeto);
+    if (category === 'Cadastro') return numero(project.horas_cadastro);
+    return numero(project.horas_montagem);
   };
 
-  const openHours = async (category: CategoriaHoras, projectOverride?: ProjetoMelhoria) => {
+  const openHours = (category: CategoriaHoras, projectOverride?: ProjetoMelhoria) => {
     const target = projectOverride || selected;
     if (!target) return;
     if (projectOverride) setSelected(projectOverride);
     setTimeCategory(category);
-    setEditingSprintId(null);
     setSessionForm(formularioSessaoVazio());
+    setDirectHoursInput(getHorasCategoriaProjeto(target, category).toFixed(2));
     setHoursTab('auto');
     setDateRange(undefined);
-    await carregarApontamentos(target, category);
   };
 
-  const refreshHoursData = async (project: ProjetoMelhoria, category: CategoriaHoras) => {
-    const [sessionsResponse, projectsResponse] = await Promise.all([
-      fetch(`${API}/${project.id}/apontamentos?categoria=${encodeURIComponent(category)}`),
-      fetch(API)
-    ]);
-    if (!sessionsResponse.ok) throw new Error(await responseError(sessionsResponse, 'Falha ao atualizar o histórico de horas.'));
+  const abrirMenuProjeto = (event: React.MouseEvent<HTMLElement>, project: ProjetoMelhoria) => {
+    event.stopPropagation();
+    const items: ContextMenuItem[] = [
+      { sectionTitle: `Projeto ${project.referencia || project.titulo}` },
+      { label: 'Abrir Gestão do Projeto', icon: <i className="bi bi-box-arrow-up-right" />, onClick: () => setSelected(project) },
+      { label: 'Apontar Horas', icon: <i className="bi bi-stopwatch" />, onClick: () => openHours('Projeto', project) },
+      { label: 'Editar Cadastro', icon: <i className="bi bi-pencil" />, onClick: () => openEdit(project) },
+      { label: 'Ver Custos', icon: <i className="bi bi-currency-dollar" />, onClick: () => { setSelected(project); setCostDetailsOpen(true); } },
+      { label: 'Copiar Referência', icon: <i className="bi bi-clipboard" />, onClick: () => copiarReferencia(project.referencia), disabled: !project.referencia?.trim() },
+      { divider: true },
+      { label: 'Excluir Projeto', icon: <i className="bi bi-trash" />, variant: 'danger', onClick: () => setPendingDelete({ type: 'project', project }) },
+    ];
+    showContextMenu(event, items);
+  };
+
+  const refreshProjectData = async (projectId: number, categoryForInput?: CategoriaHoras | null) => {
+    const projectsResponse = await fetch(API);
     if (!projectsResponse.ok) throw new Error(await responseError(projectsResponse, 'Falha ao atualizar os totais do projeto.'));
-    const [sessions, updatedProjects] = await Promise.all([sessionsResponse.json(), projectsResponse.json()]) as [Apontamento[], ProjetoMelhoria[]];
-    setApontamentos(sessions);
+    const updatedProjects = await projectsResponse.json() as ProjetoMelhoria[];
     setProjetos(updatedProjects);
-    setSelected(updatedProjects.find(projectItem => projectItem.id === project.id) || null);
+    const found = updatedProjects.find(projectItem => projectItem.id === projectId) || null;
+    setSelected(found);
+    if (found && categoryForInput) {
+      setDirectHoursInput(getHorasCategoriaProjeto(found, categoryForInput).toFixed(2));
+    }
   };
 
-  const registrarTurnosCompletos = async () => {
-    if (!selected || !timeCategory || !dateRange?.from) return;
-    const endDate = dateRange.to || dateRange.from;
+  const atualizarHorasProjetoDireto = async (modo: 'somar' | 'definir', horasValor: number, msgSucesso?: string) => {
+    if (!selected || !timeCategory) return;
     setSavingBatch(true);
-    toast.loading('Gerando sessões de turno completo...', { id: 'projeto-turno-completo' });
-    let insertedSessions = 0;
     try {
-      const days = eachDayOfInterval({ start: dateRange.from, end: endDate }).filter(day => !isWeekend(day));
-      for (const day of days) {
-        const date = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
-        const shifts = [
-          { inicio: '07:10', fim: '11:40', horas: 4.5, observacao: 'Turno Manhã' },
-          { inicio: '12:50', fim: '17:08', horas: 4.3, observacao: 'Turno Tarde' }
-        ];
-        for (const shift of shifts) {
-          const response = await fetch(`${API}/${selected.id}/apontamentos`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              categoria: timeCategory,
-              data_apontamento: date,
-              hora_inicio: shift.inicio,
-              hora_fim: shift.fim,
-              horas: shift.horas,
-              observacao: shift.observacao
-            })
-          });
-          if (!response.ok) throw new Error(await responseError(response, `Falha ao registrar o turno de ${shift.observacao.toLowerCase()}.`));
-          insertedSessions += 1;
-        }
-      }
-      if (insertedSessions === 0) {
-        toast.error('O período selecionado não contém dias úteis.', { id: 'projeto-turno-completo' });
-        return;
-      }
-      setDateRange(undefined);
-      await refreshHoursData(selected, timeCategory);
-      toast.success(`${insertedSessions} sessões registradas com sucesso!`, { id: 'projeto-turno-completo' });
+      const response = await fetch(`${API}/${selected.id}/horas`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          categoria: timeCategory,
+          horas: horasValor,
+          modo,
+        }),
+      });
+      if (!response.ok) throw new Error(await responseError(response, 'Falha ao atualizar as horas do projeto.'));
+      await refreshProjectData(selected.id, timeCategory);
+      toast.success(msgSucesso || (modo === 'definir' ? 'Saldo de horas atualizado!' : 'Horas adicionadas com sucesso!'));
     } catch (error) {
-      console.error('Erro ao gerar sessões de turno completo:', error);
-      if (insertedSessions > 0) {
-        try {
-          await refreshHoursData(selected, timeCategory);
-        } catch (refreshError) {
-          console.error('Erro ao atualizar após falha parcial no turno completo:', refreshError);
-        }
-      }
-      const details = error instanceof Error ? error.message : 'Erro ao gerar sessões.';
-      toast.error(insertedSessions > 0 ? `${insertedSessions} sessões foram registradas antes da falha. ${details}` : details, { id: 'projeto-turno-completo', duration: 6000 });
+      console.error('Erro ao atualizar horas do projeto:', error);
+      toast.error(error instanceof Error ? error.message : 'Erro ao salvar horas.');
     } finally {
       setSavingBatch(false);
     }
   };
 
+  const registrarTurnosCompletos = async () => {
+    if (!selected || !timeCategory || !dateRange?.from) return;
+    const endDate = dateRange.to || dateRange.from;
+    const days = eachDayOfInterval({ start: dateRange.from, end: endDate }).filter(day => !isWeekend(day));
+    if (days.length === 0) {
+      toast.error('O período selecionado não contém dias úteis.');
+      return;
+    }
+    const totalHoras = Math.round(days.length * 8.8 * 100) / 100;
+    await atualizarHorasProjetoDireto(
+      'somar',
+      totalHoras,
+      `${totalHoras.toFixed(1)}h (${days.length} ${days.length === 1 ? 'dia útil' : 'dias úteis'}) somadas em ${timeCategory}!`
+    );
+    setDateRange(undefined);
+  };
+
   const saveSession = async (event?: Pick<React.FormEvent, 'preventDefault'>) => {
     event?.preventDefault();
     if (!selected || !timeCategory) return;
-    if (!sessionForm.data) {
-      toast.error('Informe a data da sessão.');
-      return;
-    }
     const hInicioDOM = (document.getElementById('input-hora-inicio-h') as HTMLInputElement)?.value;
     const mInicioDOM = (document.getElementById('input-hora-inicio-m') as HTMLInputElement)?.value;
     const hFimDOM = (document.getElementById('input-hora-fim-h') as HTMLInputElement)?.value;
@@ -642,99 +576,30 @@ export const ProjetosMelhoria = () => {
 
     const hours = calcularHoras(finalInicio, finalFim);
     if (!hours || hours <= 0) {
-      toast.error('O tempo de sessão deve ser maior que 0.', { icon: '⚠️' });
+      toast.error('O tempo informado deve ser maior que 0.', { icon: '⚠️' });
       return;
     }
-    try {
-      const response = await fetch(`${API}/${selected.id}/apontamentos`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          categoria: timeCategory,
-          data_apontamento: sessionForm.data,
-          hora_inicio: finalInicio,
-          hora_fim: finalFim,
-          horas: hours,
-          observacao: sessionForm.observacao
-        })
-      });
-      if (!response.ok) throw new Error(await responseError(response, 'Falha ao salvar o apontamento.'));
-      toast.success('Sessão registrada!');
-      setSessionForm(current => ({ ...current, inicio: horaAtual(), fim: horaAtual(), observacao: '' }));
-      await refreshHoursData(selected, timeCategory);
-      setTimeout(() => document.getElementById('input-hora-inicio-h')?.focus(), 100);
-    } catch (error) {
-      console.error('Erro ao salvar apontamento:', error);
-      toast.error(error instanceof Error ? error.message : 'Erro ao salvar apontamento.');
-    }
+    await atualizarHorasProjetoDireto('somar', hours, `+${hours.toFixed(2)}h (${horasHHMM(hours)}) somadas em ${timeCategory}!`);
+    const hora = horaAtual();
+    setSessionForm(current => ({ ...current, inicio: hora, fim: hora, observacao: '' }));
   };
 
-  const handleSalvarEdicaoSprint = async () => {
-    if (!editingSprintId || !selected || !timeCategory) return;
-    try {
-      const calcH = calcularHoras(editingSprintData.horaInicio, editingSprintData.horaFim);
-      if (!calcH || calcH <= 0) {
-        toast.error('O tempo de sessão deve ser maior que 0.');
-        return;
-      }
-      const response = await fetch(`${API}/${selected.id}/apontamentos/${editingSprintId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          categoria: timeCategory,
-          hora_inicio: editingSprintData.horaInicio,
-          hora_fim: editingSprintData.horaFim,
-          horas: calcH,
-          observacao: editingSprintData.observacao
-        })
-      });
-      if (!response.ok) throw new Error(await responseError(response, 'Falha ao editar o apontamento.'));
-      toast.success('Sessão atualizada!');
-      setEditingSprintId(null);
-      await refreshHoursData(selected, timeCategory);
-    } catch (error) {
-      console.error('Erro ao editar apontamento:', error);
-      toast.error(error instanceof Error ? error.message : 'Erro ao editar apontamento.');
-    }
-  };
-
-  const handleExcluirSprint = async (sprintId: number) => {
+  const salvarSaldoDireto = async (event?: React.FormEvent) => {
+    event?.preventDefault();
     if (!selected || !timeCategory) return;
-    try {
-      const response = await fetch(`${API}/${selected.id}/apontamentos/${sprintId}`, { method: 'DELETE' });
-      if (!response.ok) throw new Error(await responseError(response, 'Falha ao excluir o apontamento.'));
-      if (editingSprintId === sprintId) setEditingSprintId(null);
-      toast.success('Sessão excluída!');
-      await refreshHoursData(selected, timeCategory);
-    } catch (error) {
-      console.error('Erro ao excluir apontamento:', error);
-      toast.error(error instanceof Error ? error.message : 'Erro ao excluir apontamento.');
+    const normalizado = Number(String(directHoursInput).replace(',', '.'));
+    if (!Number.isFinite(normalizado) || normalizado < 0) {
+      toast.error('Informe um valor válido de horas (maior ou igual a zero).');
+      return;
     }
-  };
-
-  const deleteSession = async (session: Apontamento): Promise<boolean> => {
-    if (!selected || !timeCategory) return false;
-    try {
-      const response = await fetch(`${API}/${selected.id}/apontamentos/${session.id}`, { method: 'DELETE' });
-      if (!response.ok) throw new Error(await responseError(response, 'Falha ao excluir o apontamento.'));
-      if (editingSprintId === session.id) setEditingSprintId(null);
-      toast.success('Sessão excluída.');
-      await refreshHoursData(selected, timeCategory);
-      return true;
-    } catch (error) {
-      console.error('Erro ao excluir apontamento:', error);
-      toast.error(error instanceof Error ? error.message : 'Erro ao excluir apontamento.');
-      return false;
-    }
+    await atualizarHorasProjetoDireto('definir', normalizado, `Saldo de ${timeCategory} definido para ${normalizado.toFixed(2)}h!`);
   };
 
   const confirmDelete = async () => {
     if (!pendingDelete) return;
     setDeleting(true);
     try {
-      const deleted = pendingDelete.type === 'project'
-        ? await deleteProject(pendingDelete.project)
-        : await deleteSession(pendingDelete.session);
+      const deleted = await deleteProject(pendingDelete.project);
       if (deleted) setPendingDelete(null);
     } finally {
       setDeleting(false);
@@ -804,6 +669,11 @@ export const ProjetosMelhoria = () => {
         gap: '12px',
         boxSizing: 'border-box',
       }}
+      onContextMenu={(event) => showContextMenu(event, [
+        { sectionTitle: 'Projetos de Infraestrutura' },
+        { label: '+ Novo Projeto', icon: <i className="bi bi-plus-lg" />, onClick: openCreate },
+        { label: 'Limpar Filtros', icon: <i className="bi bi-funnel" />, onClick: () => { setSearch(''); setStatusFilter('Todos'); } },
+      ])}
     >
       <div
         style={{
@@ -964,6 +834,7 @@ export const ProjetosMelhoria = () => {
                 className="rounded-4 hc-row-card flex-shrink-0"
                 style={{ '--status-color': hexColor, cursor: 'pointer' } as React.CSSProperties}
                 onClick={() => setSelected(project)}
+                onContextMenu={(event) => abrirMenuProjeto(event, project)}
               >
                 <div className="hc-grid-projetos">
                   {/* Foto */}
@@ -1258,92 +1129,100 @@ export const ProjetosMelhoria = () => {
         </div>
       )}
 
-      {/* MODAL: APONTAMENTO DE HORAS (PADRÃO GABARITOS) */}
+      {/* MODAL: APONTAMENTO DIRETO DE HORAS (PROJETO, CADASTRO, MONTAGEM) */}
       {selected && timeCategory && (
         <div
           className="app-modal-backdrop"
           style={{
             position: 'fixed',
             inset: 0,
-            width: '100vw',
-            height: '100vh',
             backgroundColor: 'rgba(15, 23, 42, 0.65)',
             backdropFilter: 'blur(4px)',
-            zIndex: 1060,
+            zIndex: 1300,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: '1rem',
-            overflowY: 'auto'
+            padding: '16px',
+            boxSizing: 'border-box',
           }}
-          onClick={() => { setTimeCategory(null); setEditingSprintId(null); setDateRange(undefined); }}
+          onClick={() => { setTimeCategory(null); setDateRange(undefined); }}
         >
           <div
-            className="card border-0 shadow-lg d-flex flex-column overflow-hidden app-hours-modal-dialog"
+            className="card border-0 shadow-lg d-flex flex-column overflow-hidden app-hours-modal-dialog app-adaptive-modal"
             style={{
-              width: '100%',
+              width: 'min(94vw, 940px)',
               maxWidth: '940px',
               height: 'auto',
-              maxHeight: '90vh',
+              maxHeight: 'calc(100dvh - 32px)',
               borderRadius: '20px',
               animation: 'slideDownControl 0.2s ease-out'
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="card-header bg-white py-3 px-4 px-md-5 border-bottom d-flex justify-content-between align-items-center flex-shrink-0" style={{ borderTopLeftRadius: '20px', borderTopRightRadius: '20px' }}>
+            <div className="app-modal-header card-header bg-white py-3 px-4 px-md-5 border-bottom d-flex justify-content-between align-items-center flex-shrink-0" style={{ borderTopLeftRadius: '20px', borderTopRightRadius: '20px', flexShrink: 0 }}>
               <div className="d-flex align-items-center">
                 <button
                   type="button"
-                  className="btn btn-light rounded-circle me-3 d-flex align-items-center justify-content-center text-secondary border-0 hover-bg-light"
-                  onClick={() => { setTimeCategory(null); setEditingSprintId(null); setDateRange(undefined); }}
+                  className="btn btn-light rounded-circle me-3 d-flex align-items-center justify-content-center text-secondary border-0 hover-bg-light horas-modal-header-action"
+                  onClick={() => { setTimeCategory(null); setDateRange(undefined); }}
                   style={{ width: '36px', height: '36px' }}
                   title="Voltar para tela anterior"
                 >
                   <i className="bi bi-arrow-left fs-5"></i>
                 </button>
                 <div>
-                  <h5 className="fw-bold text-dark mb-0 d-flex align-items-center" style={{ fontSize: '1.25rem' }}>
+                  <h5 className="fw-bold text-dark mb-0 d-flex align-items-center" style={{ fontSize: '1.2rem' }}>
                     <i className={`bi me-2 ${timeCategory === 'Projeto' ? 'bi-rulers text-primary' : timeCategory === 'Cadastro' ? 'bi-keyboard text-secondary' : 'bi-fire text-danger'}`}></i>
-                    Apontamento de Horas ({timeCategory === 'Execucao' ? 'Montagem' : timeCategory})
+                    Apontamento de Horas ({timeCategory})
                   </h5>
-                  <div className="text-muted mt-1">{selected.referencia} - {selected.titulo}</div>
+                  <div className="text-muted mt-0.5" style={{ fontSize: '0.84rem' }}>{selected.referencia} - {selected.titulo}</div>
                 </div>
               </div>
               <button
                 type="button"
-                className="btn-close"
-                onClick={() => { setTimeCategory(null); setEditingSprintId(null); setDateRange(undefined); }}
+                className="btn-close horas-modal-header-action"
+                onClick={() => { setTimeCategory(null); setDateRange(undefined); }}
                 aria-label="Fechar"
               ></button>
             </div>
 
             {(() => {
-              const diasSelecionadosCount = dateRange?.from
-                ? (dateRange.to
-                  ? Math.max(1, Math.round((new Date(dateRange.to).getTime() - new Date(dateRange.from).getTime()) / (1000 * 60 * 60 * 24)) + 1)
-                  : 1)
+              const diasUteisSelecionados = dateRange?.from
+                ? eachDayOfInterval({ start: dateRange.from, end: dateRange.to || dateRange.from }).filter(day => !isWeekend(day)).length
                 : 0;
+              const horasCategoriaAtual = getHorasCategoriaProjeto(selected, timeCategory);
+              const categoriaLabel = timeCategory.toUpperCase();
+              const custoMaoObra = numero(selected.custo_mao_obra);
+              const custoMaterial = numero(selected.custo_material);
+              const valorImobilizado = numero(selected.valor_imobilizado);
 
               return (
                 <div
-                  className="card-body app-hours-modal-body p-3 p-md-4 bg-light"
+                  className="app-modal-body app-modal-scroll card-body app-hours-modal-body p-3 p-md-4 bg-light"
                   style={{
                     flex: '1 1 auto',
                     minHeight: 0,
-                    overflow: 'hidden'
+                    overflowY: 'auto'
                   }}
                 >
-                  <div className="row g-3 g-md-4 align-items-stretch" style={{ minHeight: '440px' }}>
-                    {/* Lado Esquerdo: Abas + Calendário ou Formulário */}
+                  <div className="row g-3 g-md-4 align-items-stretch app-hours-grid-row" style={{ minHeight: '400px' }}>
+                    {/* Lado Esquerdo: Abas de Lançamento / Ajuste */}
                     <div className="col-12 col-md-7 border-end pe-md-4 d-flex flex-column">
                       <SlidingTabs
                         value={hoursTab}
-                        onChange={setHoursTab}
+                        onChange={(val) => {
+                          setHoursTab(val);
+                          if (val === 'definir') {
+                            setDirectHoursInput(horasCategoriaAtual.toFixed(2));
+                          }
+                        }}
                         fullWidth
-                        className="mb-3 flex-shrink-0"
+                        className="project-hours-tabs horas-modal-tabs mb-3 flex-shrink-0"
+                        transitionDuration="0.16s"
                         options={[
                           { value: 'auto', label: 'Turno Completo', icon: 'bi-calendar2-week' },
-                          { value: 'manual', label: 'Apontamento Manual', icon: 'bi-pencil-square' },
+                          { value: 'manual', label: 'Somar Horas', icon: 'bi-stopwatch' },
+                          { value: 'definir', label: 'Ajustar Saldo', icon: 'bi-sliders' },
                         ]}
                       />
 
@@ -1354,21 +1233,22 @@ export const ProjetosMelhoria = () => {
                               startDate={dateRange?.from}
                               endDate={dateRange?.to}
                               onChange={setDateRange}
+                              className="horas-modal-calendar"
                             />
                           </div>
                           <button
                             type="button"
-                            className="btn btn-primary w-100 rounded-pill fw-bold shadow-sm py-2.5 mt-2 flex-shrink-0 d-flex align-items-center justify-content-center gap-2"
+                            className="btn btn-primary w-100 rounded-pill fw-bold shadow-sm py-2.5 mt-2 flex-shrink-0 d-flex align-items-center justify-content-center gap-2 horas-modal-primary-action"
                             onClick={() => void registrarTurnosCompletos()}
                             disabled={!dateRange?.from || savingBatch}
                             style={{ height: '46px', fontSize: '0.92rem' }}
                           >
                             <i className="bi bi-lightning-charge-fill"></i>
                             {savingBatch
-                              ? 'Registrando turnos...'
-                              : (diasSelecionadosCount > 0
-                                ? `Preencher Dias Selecionados (${diasSelecionadosCount} ${diasSelecionadosCount === 1 ? 'dia' : 'dias'})`
-                                : 'Preencher Dias Selecionados')}
+                              ? 'Atualizando horas...'
+                              : (diasUteisSelecionados > 0
+                                ? `Somar ${diasUteisSelecionados} ${diasUteisSelecionados === 1 ? 'Dia Útil' : 'Dias Úteis'} (+${(diasUteisSelecionados * 8.8).toFixed(1)}h)`
+                                : 'Selecione os dias trabalhados')}
                           </button>
                         </div>
                       )}
@@ -1376,69 +1256,46 @@ export const ProjetosMelhoria = () => {
                       {hoursTab === 'manual' && (
                         <div className="bg-white border rounded-4 shadow-sm p-3 p-md-4 flex-grow-1 d-flex flex-column justify-content-between overflow-y-auto custom-scrollbar">
                           <div>
-                            {/* Atalhos Rápidos de Turno para Eliminar Espaço Vazio e Agilizar Lançamento */}
                             <div className="mb-3">
                               <span className="text-muted fw-bold d-block mb-1.5" style={{ fontSize: '0.7rem', letterSpacing: '0.5px' }}>
-                                ATALHO RÁPIDO DE TURNO
+                                ATALHOS RÁPIDOS (CLIQUE PARA PREENCHER OU SOMAR)
                               </span>
                               <div className="d-flex gap-2 flex-wrap">
                                 <button
                                   type="button"
-                                  className="btn btn-sm btn-light border rounded-pill text-secondary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1.5 shadow-none"
+                                  className="btn btn-sm btn-light border rounded-pill text-secondary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1.5 shadow-none horas-modal-utility-action"
                                   style={{ fontSize: '0.78rem' }}
-                                  onClick={() => {
-                                    setSessionForm(curr => ({ ...curr, inicio: '07:10', fim: '11:40', observacao: curr.observacao || 'Turno Manhã' }));
-                                  }}
+                                  onClick={() => setSessionForm(curr => ({ ...curr, inicio: '07:10', fim: '11:40' }))}
                                 >
-                                  <span>☀️</span> Turno Manhã <span className="text-muted fw-normal">(07:10 às 11:40)</span>
+                                  <span>☀️</span> Turno Manhã <span className="text-muted fw-normal">(07:10 às 11:40 · 4,5h)</span>
                                 </button>
                                 <button
                                   type="button"
-                                  className="btn btn-sm btn-light border rounded-pill text-secondary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1.5 shadow-none"
+                                  className="btn btn-sm btn-light border rounded-pill text-secondary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1.5 shadow-none horas-modal-utility-action"
                                   style={{ fontSize: '0.78rem' }}
-                                  onClick={() => {
-                                    setSessionForm(curr => ({ ...curr, inicio: '12:50', fim: '17:08', observacao: curr.observacao || 'Turno Tarde' }));
-                                  }}
+                                  onClick={() => setSessionForm(curr => ({ ...curr, inicio: '12:50', fim: '17:08' }))}
                                 >
-                                  <span>⛅</span> Turno Tarde <span className="text-muted fw-normal">(12:50 às 17:08)</span>
+                                  <span>⛅</span> Turno Tarde <span className="text-muted fw-normal">(12:50 às 17:08 · 4,3h)</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingBatch}
+                                  className="btn btn-sm btn-light border rounded-pill text-primary fw-bold px-3 py-1.5 hover-border-primary transition-all d-flex align-items-center gap-1 shadow-none horas-modal-utility-action"
+                                  style={{ fontSize: '0.78rem' }}
+                                  onClick={() => void atualizarHorasProjetoDireto('somar', 8.8, `+8,8h (1 dia útil completo) somadas em ${timeCategory}!`)}
+                                >
+                                  <span>⚡</span> +1 Dia Útil <span className="text-muted fw-normal">(+8,8h)</span>
                                 </button>
                               </div>
                             </div>
 
                             <div className="row g-3 mb-3 align-items-end">
-                              <div className="col-12 col-md-4">
-                                <label className="text-muted fw-bold mb-2 text-truncate" style={{ fontSize: '0.7rem', letterSpacing: '0.5px', display: 'block' }}>DATA</label>
-                                <div
-                                  className="bg-white border rounded-pill shadow-sm d-flex align-items-center px-2 transition-all hover-border-primary cursor-pointer w-100"
-                                  style={{ height: '48px' }}
-                                >
-                                  <DatePicker
-                                    id="input-data-apt"
-                                    selected={sessionForm.data ? new Date(sessionForm.data + 'T00:00:00') : null}
-                                    onChange={(date: Date | null) => {
-                                      const dateStr = date ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` : '';
-                                      setSessionForm(current => ({ ...current, data: dateStr }));
-                                    }}
-                                    locale={ptBR}
-                                    dateFormat="dd/MM/yyyy"
-                                    customInput={<input className="border-0 bg-transparent flex-grow-1 shadow-none outline-none fw-bold text-dark cursor-pointer h-100 p-0 m-0 text-center w-100" style={{ outline: 'none', minWidth: '0', fontSize: '0.85rem', lineHeight: 'normal' }} />}
-                                    wrapperClassName="flex-grow-1 h-100 d-flex align-items-center"
-                                    calendarClassName="airbnb-date-picker"
-                                    renderCustomHeader={renderAirbnbCalendarHeader}
-                                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('input-hora-inicio-h')?.focus(); } }}
-                                    tabIndex={1}
-                                    autoComplete="off"
-                                    portalId="root"
-                                  />
-                                  <i className="bi bi-calendar3 text-primary ms-1 pointer-events-none" style={{ fontSize: '0.9rem' }}></i>
-                                </div>
-                              </div>
                               <IsolatedTimeInput
                                 label="INÍCIO"
                                 inputId="input-hora-inicio"
                                 value={sessionForm.inicio}
                                 onChange={(val: string) => setSessionForm(current => ({ ...current, inicio: val }))}
-                                tabIndex={2}
+                                tabIndex={1}
                                 nextFocusId="input-hora-fim-h"
                               />
                               <IsolatedTimeInput
@@ -1446,174 +1303,212 @@ export const ProjetosMelhoria = () => {
                                 inputId="input-hora-fim"
                                 value={sessionForm.fim}
                                 onChange={(val: string) => setSessionForm(current => ({ ...current, fim: val }))}
-                                tabIndex={3}
-                                nextFocusId="input-obs-apt"
+                                tabIndex={2}
+                                nextFocusId="btn-salvar-apt"
                               />
-                            </div>
-
-                            <div className="mb-3">
-                              <div className="d-flex justify-content-between align-items-end mb-2">
-                                <label className="text-muted fw-bold mb-0" style={{ fontSize: '0.7rem', letterSpacing: '0.5px' }}>OBSERVAÇÃO (OPCIONAL)</label>
-                                <span className="text-muted fw-bold" style={{ fontSize: '0.75rem' }}>Tempo: <strong className="text-primary fs-6">{horasHHMM(calcularHoras(sessionForm.inicio, sessionForm.fim))}</strong></span>
+                              <div className="col-12 col-md-4">
+                                <div className="p-2.5 rounded-4 border bg-light text-center d-flex flex-column justify-content-center" style={{ height: '48px' }}>
+                                  <span className="text-muted fw-bold" style={{ fontSize: '0.65rem', letterSpacing: '0.04em' }}>DURAÇÃO A SOMAR</span>
+                                  <strong className="text-primary tabular-nums" style={{ fontSize: '0.95rem' }}>
+                                    +{calcularHoras(sessionForm.inicio, sessionForm.fim).toFixed(2)}h ({horasHHMM(calcularHoras(sessionForm.inicio, sessionForm.fim))})
+                                  </strong>
+                                </div>
                               </div>
-                              <input
-                                id="input-obs-apt"
-                                type="text"
-                                className="form-control rounded-pill shadow-sm border-secondary border-opacity-25 px-4"
-                                style={{ height: '48px', fontSize: '0.9rem' }}
-                                value={sessionForm.observacao || ''}
-                                onChange={e => setSessionForm(current => ({ ...current, observacao: e.target.value }))}
-                                placeholder="O que foi feito?"
-                                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); document.getElementById('btn-salvar-apt')?.click(); } }}
-                                tabIndex={4}
-                              />
                             </div>
                           </div>
 
                           <button
                             id="btn-salvar-apt"
-                            tabIndex={5}
-                            className="btn btn-primary rounded-pill fw-bold shadow-sm transition-all w-100 flex-shrink-0 mt-3"
-                            style={{ height: '48px', fontSize: '1rem' }}
+                            tabIndex={3}
+                            disabled={savingBatch}
+                            className="btn btn-primary rounded-pill fw-bold shadow-sm transition-all w-100 flex-shrink-0 mt-3 horas-modal-primary-action"
+                            style={{ height: '48px', fontSize: '0.96rem' }}
                             onClick={() => void saveSession()}
                           >
-                            <i className="bi bi-check2-circle me-2"></i> Salvar Sessão
+                            <i className="bi bi-plus-circle me-2"></i> Somar ao Acumulado de {timeCategory}
                           </button>
                         </div>
                       )}
+
+                      {hoursTab === 'definir' && (
+                        <form
+                          onSubmit={(e) => void salvarSaldoDireto(e)}
+                          className="bg-white border rounded-4 shadow-sm p-3 p-md-4 flex-grow-1 d-flex flex-column justify-content-between"
+                        >
+                          <div className="d-flex flex-column gap-3">
+                            <div className="p-3 rounded-3" style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', fontSize: '0.82rem', color: '#475569' }}>
+                              <i className="bi bi-info-circle-fill text-primary me-2"></i>
+                              Defina diretamente o saldo total de horas da etapa <strong>{timeCategory}</strong>. Os custos de mão de obra e o valor imobilizado serão recalculados automaticamente.
+                            </div>
+
+                            <div>
+                              <label className="text-muted fw-bold mb-2 d-block text-uppercase" style={{ fontSize: '0.72rem', letterSpacing: '0.05em' }}>
+                                Saldo Total de Horas ({timeCategory})
+                              </label>
+                              <div className="input-group">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  className="form-control fw-bold tabular-nums horas-modal-focused-input"
+                                  style={{ height: '48px', fontSize: '1.1rem', borderTopLeftRadius: '12px', borderBottomLeftRadius: '12px' }}
+                                  value={directHoursInput}
+                                  onChange={(e) => setDirectHoursInput(e.target.value)}
+                                  placeholder="0.00"
+                                />
+                                <span
+                                  className="input-group-text fw-bold bg-light text-secondary"
+                                  style={{ borderTopRightRadius: '12px', borderBottomRightRadius: '12px' }}
+                                >
+                                  horas ({horasHHMM(Number(directHoursInput) || 0)})
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="d-flex justify-content-start">
+                              <button
+                                type="button"
+                                className="btn btn-sm rounded-pill horas-modal-zero-button"
+                                style={{
+                                  height: '32px',
+                                  padding: '0 12px',
+                                  border: '1px solid #e2e8f0',
+                                  background: '#f8fafc',
+                                  color: '#475569',
+                                  fontSize: '0.76rem',
+                                  fontWeight: 600,
+                                }}
+                                onClick={() => setDirectHoursInput('0.00')}
+                              >
+                                <i className="bi bi-arrow-counterclockwise me-1"></i>
+                                Zerar (0h)
+                              </button>
+                            </div>
+                          </div>
+
+                          <button
+                            type="submit"
+                            disabled={savingBatch}
+                            className="btn btn-primary rounded-pill fw-bold shadow-sm transition-all w-100 flex-shrink-0 mt-3 horas-modal-primary-action"
+                            style={{ height: '48px', fontSize: '0.96rem' }}
+                          >
+                            <i className="bi bi-check2-circle me-2"></i> Salvar Saldo de {timeCategory}
+                          </button>
+                        </form>
+                      )}
                     </div>
 
-                    {/* Lado Direito: Total Acumulado + Card de Sessões Anteriores que preenche todo o espaço vertical */}
-                    <div className="col-12 col-md-5 ps-md-2 d-flex flex-column min-w-0">
-                      {/* Card de Total Acumulado Padronizado */}
-                      <div className="bg-white border rounded-4 p-3 d-flex justify-content-between align-items-center shadow-sm mb-3 flex-shrink-0">
+                    {/* Lado Direito: Resumo Consolidado das 3 Etapas + Custo */}
+                    <div className="col-12 col-md-5 ps-md-2 d-flex flex-column gap-3 min-w-0">
+                      <div className="bg-white border rounded-4 p-3 d-flex justify-content-between align-items-center shadow-sm flex-shrink-0">
                         <div>
                           <span className="text-muted fw-bold d-block text-uppercase" style={{ fontSize: '0.72rem', letterSpacing: '0.5px' }}>
-                            Total Acumulado ({timeCategory === 'Execucao' ? 'Montagem' : timeCategory})
+                              Saldo da Etapa ({categoriaLabel})
                           </span>
-                          <span className="text-dark fw-bold fs-4">
-                            {horasHHMM(Number((timeCategory === 'Projeto' ? selected.horas_projeto : timeCategory === 'Cadastro' ? selected.horas_cadastro : selected.horas_execucao) || 0))}
-                          </span>
+                            <div className="d-flex align-items-baseline gap-2 mt-0.5">
+                              <span key={`${timeCategory}-${horasCategoriaAtual.toFixed(2)}`} className="text-dark fw-bold fs-4 tabular-nums horas-modal-reactive-value">
+                                {horasCategoriaAtual.toFixed(1)}h
+                              </span>
+                              <span className="text-muted fw-semibold tabular-nums" style={{ fontSize: '0.85rem' }}>
+                                ({horasHHMM(horasCategoriaAtual)})
+                              </span>
+                            </div>
                         </div>
                         <div className="bg-light rounded-circle d-flex align-items-center justify-content-center shadow-sm border border-secondary border-opacity-10" style={{ width: '48px', height: '48px' }}>
-                          <i className={`bi fs-4 ${timeCategory === 'Projeto' ? 'bi-rulers text-primary' : timeCategory === 'Cadastro' ? 'bi-keyboard text-secondary' : 'bi-fire text-danger'}`}></i>
+                          <i key={`${timeCategory}-${horasCategoriaAtual.toFixed(2)}`} className={`bi fs-4 horas-modal-reactive-icon ${timeCategory === 'Projeto' ? 'bi-rulers text-primary' : timeCategory === 'Cadastro' ? 'bi-keyboard text-secondary' : 'bi-fire text-danger'}`}></i>
                         </div>
                       </div>
 
-                      {/* Card de Sessões Anteriores que Preenche todo o restante */}
-                      <div className="bg-white border rounded-4 shadow-sm p-3 flex-grow-1 d-flex flex-column overflow-hidden min-h-0" style={{ minHeight: '280px' }}>
-                        <div className="d-flex justify-content-between align-items-center mb-2 pb-2 border-bottom flex-shrink-0">
-                          <div className="d-flex align-items-center gap-2">
-                            <i className="bi bi-clock-history text-primary"></i>
-                            <span className="fw-bold text-secondary text-uppercase" style={{ fontSize: '0.75rem', letterSpacing: '0.5px' }}>Sessões Anteriores</span>
+                      <div className="bg-white border rounded-4 shadow-sm p-3 flex-grow-1 d-flex flex-column gap-2">
+                        <div>
+                          <div className="d-flex justify-content-between align-items-center mb-2.5 pb-2 border-bottom">
+                            <span className="d-inline-flex align-items-center fw-bold text-secondary text-uppercase" style={{ fontSize: '0.74rem', letterSpacing: '0.04em', gap: '6px' }}>
+                              <i className="bi bi-layers text-primary"></i>Distribuição por Etapa
+                            </span>
+                            <span className={`badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25 rounded-pill px-2.5 py-1 fw-bold tabular-nums horas-modal-total-pill${totalHorasProjeto(selected) > 0 ? ' is-positive' : ''}`} style={{ fontSize: '0.72rem' }}>
+                              Total: {totalHorasProjeto(selected).toFixed(1)}h ({horasHHMM(totalHorasProjeto(selected))})
+                            </span>
                           </div>
-                          <span className="badge bg-light text-secondary border rounded-pill px-2.5 py-1 fw-bold" style={{ fontSize: '0.7rem' }}>
-                            {apontamentos.length} {apontamentos.length === 1 ? 'registro' : 'registros'}
-                          </span>
+
+                          <div className="d-flex flex-column gap-2">
+                            {CATEGORIAS.map((cat) => {
+                              const active = timeCategory === cat.id;
+                              const valH = getHorasCategoriaProjeto(selected, cat.id);
+                              const accent = cat.id === 'Projeto' ? '#2563eb' : cat.id === 'Cadastro' ? '#475569' : '#dc2626';
+                              return (
+                                <button
+                                  key={cat.id}
+                                  type="button"
+                                  className={`horas-modal-stage-row horas-modal-stage-row--${cat.id.toLowerCase()}${active ? ' is-active' : ''}`}
+                                  onClick={() => {
+                                    setTimeCategory(cat.id);
+                                    setDirectHoursInput(valH.toFixed(2));
+                                  }}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    width: '100%',
+                                    padding: '10px 12px',
+                                    borderRadius: '10px',
+                                    cursor: 'pointer',
+                                    textAlign: 'left',
+                                  }}
+                                >
+                                  <span className="d-inline-flex align-items-center gap-2 fw-bold" style={{ fontSize: '0.84rem', color: '#0f172a' }}>
+                                    <i className={`bi ${cat.icon}`} style={{ color: accent }}></i>
+                                    {cat.label}
+                                    {active && (
+                                      <span className="horas-modal-stage-badge" style={{ fontSize: '0.66rem', fontWeight: 700, padding: '1px 6px', borderRadius: '999px', backgroundColor: accent, color: '#ffffff' }}>
+                                        Ativa
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="fw-bold tabular-nums" style={{ fontSize: '0.86rem', color: '#0f172a' }}>
+                                    {valH.toFixed(1)}h <span className="text-muted fw-normal">({horasHHMM(valH)})</span>
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
 
-                        {/* Lista com scroll interno fino dentro do card */}
-                        <div
-                          className="app-hours-history-scroll custom-scrollbar flex-grow-1 overflow-y-auto pe-1 d-flex flex-column gap-2"
-                          style={{ maxHeight: '360px' }}
-                        >
-                          {(() => {
-                            if (apontamentos.length === 0) return (
-                              <div className="text-muted small text-center py-5 d-flex flex-column align-items-center justify-content-center flex-grow-1">
-                                <i className="bi bi-inbox fs-2 mb-2 text-secondary opacity-50"></i>
-                                Nenhuma sessão registrada.
-                              </div>
-                            );
-
-                            const groupedSprints = apontamentos.reduce((acc, curr) => {
-                              const rawDate = curr.data_apontamento ? curr.data_apontamento.split('T')[0] : '1970-01-01';
-                              if (!acc[rawDate]) acc[rawDate] = [];
-                              acc[rawDate].push(curr);
-                              return acc;
-                            }, {} as Record<string, Apontamento[]>);
-
-                            return Object.keys(groupedSprints).sort((a, b) => a < b ? 1 : -1).map(dateStr => {
-                              const daySprints = groupedSprints[dateStr];
-                              const parts = dateStr.split('-');
-                              const formattedDate = parts.length === 3 ? `${parts[2]}/${parts[1]}/${parts[0]}` : 'Sem Data';
-                              return (
-                                <div key={dateStr} className="d-flex flex-column gap-1">
-                                  <div className="text-muted fw-bold ps-1" style={{ fontSize: '0.7rem', letterSpacing: '0.5px' }}>{formattedDate}</div>
-                                  <div className="bg-light border rounded-3 shadow-none overflow-hidden d-flex flex-column">
-                                    {daySprints.map((s, index) => {
-                                      const startTime = s.hora_inicio || '--:--';
-                                      const endTime = s.hora_fim || '--:--';
-                                      const formattedStart = startTime.includes('T') ? startTime.split('T')[1].substring(0, 5) : (startTime.length > 5 ? startTime.slice(0, 5) : startTime);
-                                      const formattedEnd = endTime.includes('T') ? endTime.split('T')[1].substring(0, 5) : (endTime.length > 5 ? endTime.slice(0, 5) : endTime);
-                                      const isEditing = String(editingSprintId) === String(s.id);
-
-                                      return (
-                                        <div key={s.id} className={`d-flex flex-column px-3 py-2 transition-colors ${index < daySprints.length - 1 ? 'border-bottom border-secondary border-opacity-10' : ''} ${isEditing ? 'bg-white' : 'hover-bg-white'}`}>
-                                          {isEditing ? (
-                                            <div className="d-flex flex-column gap-2 py-1">
-                                              <div className="d-flex gap-2 align-items-center">
-                                                <input type="time" className="form-control form-control-sm border-secondary border-opacity-25 fw-bold text-center" style={{ width: '85px' }} value={editingSprintData.horaInicio || ''} onChange={e => setEditingSprintData({ ...editingSprintData, horaInicio: e.target.value })} />
-                                                <span className="text-muted" style={{ fontSize: '0.8rem' }}>às</span>
-                                                <input type="time" className="form-control form-control-sm border-secondary border-opacity-25 fw-bold text-center" style={{ width: '85px' }} value={editingSprintData.horaFim || ''} onChange={e => setEditingSprintData({ ...editingSprintData, horaFim: e.target.value })} />
-                                              </div>
-                                              <div className="d-flex gap-2">
-                                                <input type="text" className="form-control form-control-sm border-secondary border-opacity-25 flex-grow-1" placeholder="Observação..." value={editingSprintData.observacao || ''} onChange={e => setEditingSprintData({ ...editingSprintData, observacao: e.target.value })} />
-                                                <button className="btn btn-sm btn-primary py-0 px-2" onClick={() => void handleSalvarEdicaoSprint()} title="Salvar"><i className="bi bi-check2"></i></button>
-                                                <button className="btn btn-sm btn-outline-secondary py-0 px-2 bg-white" onClick={() => setEditingSprintId(null)} title="Cancelar"><i className="bi bi-x"></i></button>
-                                              </div>
-                                            </div>
-                                          ) : (
-                                            <div className="d-flex justify-content-between align-items-center">
-                                              <div className="d-flex flex-column">
-                                                <span className="fw-bold text-secondary" style={{ fontSize: '0.75rem' }}>{formattedStart} às {formattedEnd}</span>
-                                                <span className="text-muted" style={{ fontSize: '0.65rem' }}>{s.observacao || 'Sem observação'}</span>
-                                              </div>
-                                              <div className="d-flex align-items-center gap-2">
-                                                <span className="fw-bold text-primary me-2" style={{ fontSize: '0.75rem' }}>{horasHHMM(Number(s.horas))}</span>
-                                                <button className="btn btn-sm p-1 text-secondary hover-text-primary border-0 bg-transparent transition-colors" onClick={() => { setEditingSprintId(s.id); setEditingSprintData({ horaInicio: formattedStart, horaFim: formattedEnd, observacao: s.observacao || '' }); }} title="Editar Sessão"><i className="bi bi-pencil"></i></button>
-                                                <button className="btn btn-sm p-1 text-secondary hover-text-danger border-0 bg-transparent transition-colors" onClick={() => void handleExcluirSprint(s.id)} title="Excluir Sessão"><i className="bi bi-trash"></i></button>
-                                              </div>
-                                            </div>
-                                          )}
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              );
-                            });
-                          })()}
+                        <div style={{ backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          <div className="d-flex justify-content-between align-items-center" style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 600 }}>
+                            <span>Mão de Obra (R$ 84/h):</span>
+                            <span className="tabular-nums fw-bold text-dark">{moeda(custoMaoObra)}</span>
+                          </div>
+                          <div className="d-flex justify-content-between align-items-center" style={{ fontSize: '0.78rem', color: '#475569', fontWeight: 600 }}>
+                            <span>Custo Material:</span>
+                            <span className="tabular-nums fw-bold text-dark">{moeda(custoMaterial)}</span>
+                          </div>
+                          <div className="d-flex justify-content-between align-items-center pt-2 border-top" style={{ borderColor: '#cbd5e1' }}>
+                            <span style={{ fontSize: '0.78rem', fontWeight: 800, color: '#15803d', textTransform: 'uppercase' }}>
+                              Valor Imobilizado:
+                            </span>
+                            <span key={valorImobilizado.toFixed(2)} className="tabular-nums horas-modal-reactive-cost" style={{ fontSize: '0.96rem', fontWeight: 800, color: '#15803d' }}>
+                              {moeda(valorImobilizado)}
+                            </span>
+                          </div>
                         </div>
                       </div>
                     </div>
 
                     <style dangerouslySetInnerHTML={{
                       __html: `
-                    input[type="time"]::-webkit-calendar-picker-indicator,
-                    input[type="date"]::-webkit-calendar-picker-indicator {
-                        display: none !important;
-                        -webkit-appearance: none !important;
-                        opacity: 0 !important;
-                        width: 0 !important;
-                        height: 0 !important;
-                        margin: 0 !important;
-                        padding: 0 !important;
-                        pointer-events: none !important;
-                    }
+                    .project-hours-tabs.sliding-tabs-capsule { background-color: #f8fafc !important; border-color: #e2e8f0 !important; }
                     .cursor-pointer { cursor: pointer; }
                     .hover-border-primary:hover { border-color: #0d6efd !important; }
                     .hover-bg-white:hover { background-color: #ffffff !important; }
-                    .group:hover .hover-opacity-100, .group:hover button { opacity: 1 !important; }
-                    .border-dashed { border-style: dashed !important; }
                   `}} />
                   </div>
                 </div>
               );
             })()}
 
-            <div className="card-footer bg-white py-3 px-4 px-md-5 border-top flex-shrink-0 d-flex justify-content-between align-items-center app-hours-modal-footer" style={{ borderBottomLeftRadius: '20px', borderBottomRightRadius: '20px', zIndex: 11 }}>
+            <div className="app-modal-footer card-footer bg-white py-3 px-4 px-md-5 border-top flex-shrink-0 d-flex justify-content-between align-items-center app-hours-modal-footer" style={{ borderBottomLeftRadius: '20px', borderBottomRightRadius: '20px', flexShrink: 0, zIndex: 11 }}>
               <div className="d-flex gap-3"></div>
-              <button type="button" className="btn btn-primary fw-bold px-5 shadow-sm transition-all" onClick={() => { setTimeCategory(null); setEditingSprintId(null); setDateRange(undefined); }}>
+              <button type="button" className="btn btn-primary fw-bold px-5 shadow-sm transition-all horas-modal-footer-action" onClick={() => { setTimeCategory(null); setDateRange(undefined); }}>
                 Concluir / Voltar
               </button>
             </div>
@@ -1623,10 +1518,10 @@ export const ProjetosMelhoria = () => {
 
       {/* MODAL: ATUALIZAR ETAPA DO PROJETO */}
       {selected && statusModalOpen && (
-        <div className="modal d-block project-management-modal app-modal-backdrop" role="presentation" onClick={() => setStatusModalOpen(false)}>
-          <div className="modal-dialog modal-dialog-centered" style={{ maxWidth: '750px' }} role="dialog" aria-modal="true" onClick={event => event.stopPropagation()}>
-            <div className="modal-content border-0 shadow-lg rounded-4 overflow-hidden">
-              <div className="modal-header bg-white px-4 px-md-5 py-3 border-bottom d-flex align-items-center justify-content-between">
+        <div className="project-management-modal app-modal-backdrop" style={{ zIndex: 1300 }} role="presentation" onClick={() => setStatusModalOpen(false)}>
+          <div style={{ width: 'min(94vw, 750px)', maxWidth: '750px' }} role="dialog" aria-modal="true" onClick={event => event.stopPropagation()}>
+            <div className="modal-content bg-white border-0 shadow-lg rounded-4 overflow-hidden app-adaptive-modal" style={{ display: 'flex', flexDirection: 'column', maxHeight: 'calc(100dvh - 32px)', overflow: 'hidden' }}>
+              <div className="app-modal-header modal-header bg-white px-4 px-md-5 py-3 border-bottom d-flex align-items-center justify-content-between flex-shrink-0" style={{ flexShrink: 0 }}>
                 <div className="d-flex align-items-center">
                   <button
                     type="button"
@@ -1647,7 +1542,7 @@ export const ProjetosMelhoria = () => {
                 <button type="button" className="btn-close" onClick={() => setStatusModalOpen(false)} aria-label="Fechar"></button>
               </div>
 
-              <div className="modal-body bg-light p-4">
+              <div className="app-modal-body app-modal-scroll modal-body bg-light p-4" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
                 <div className="row g-4 justify-content-center">
                   <div className="col-md-6">
                     <SmartPopover
@@ -1731,7 +1626,7 @@ export const ProjetosMelhoria = () => {
                 </div>
               </div>
 
-              <div className="modal-footer bg-white py-3 px-4 px-md-5 border-top d-flex justify-content-between">
+              <div className="app-modal-footer modal-footer bg-white py-3 px-4 px-md-5 border-top d-flex justify-content-between flex-shrink-0" style={{ flexShrink: 0 }}>
                 <button type="button" className="btn btn-light rounded-pill px-4 fw-bold" onClick={() => setStatusModalOpen(false)}>
                   Cancelar
                 </button>
@@ -1754,10 +1649,13 @@ export const ProjetosMelhoria = () => {
           setImagePreviewOpen(false);
           setStatusModalOpen(false);
         }}
-        className="modal-content bg-white border-0 shadow-lg project-management-modal unified-management-modal d-flex flex-column"
+        className="modal-content bg-white border-0 shadow-lg project-management-modal unified-management-modal d-flex flex-column overflow-hidden"
         style={{
-          width: '100%',
+          width: 'min(94vw, 1100px)',
           maxWidth: '1100px',
+          maxHeight: 'calc(100dvh - 32px)',
+          display: 'flex',
+          flexDirection: 'column',
           borderRadius: '16px',
           overflow: 'hidden',
           animation: 'slideDownControl 0.2s ease-out',
@@ -1767,6 +1665,7 @@ export const ProjetosMelhoria = () => {
           <>
             {/* HEADER */}
             <div
+              className="app-modal-header"
               style={{
                 padding: '14px 20px',
                 backgroundColor: '#ffffff',
@@ -1911,15 +1810,19 @@ export const ProjetosMelhoria = () => {
               ></button>
             </div>
 
-            {/* CORPO DO MODAL (100% SEM SCROLL VERTICAL, FUNDO #f8fafc) */}
+            {/* CORPO DO MODAL ADAPTATIVO */}
             <div
+              className="app-modal-body app-modal-scroll um-panel-body"
               style={{
                 padding: '16px 20px',
                 backgroundColor: '#f8fafc',
-                overflowY: 'visible',
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflowY: 'auto',
               }}
             >
               <div
+                className="um-panel-grid"
                 style={{
                   display: 'grid',
                   gridTemplateColumns: 'repeat(12, minmax(0, 1fr))',
@@ -1929,6 +1832,7 @@ export const ProjetosMelhoria = () => {
               >
                 {/* COLUNA ESQUERDA */}
                 <div
+                  className="um-panel-col"
                   style={{
                     gridColumn: 'span 5 / span 5',
                     display: 'flex',
@@ -1940,6 +1844,7 @@ export const ProjetosMelhoria = () => {
                 >
                   {/* Card 1: Referência Cadastrada & Data Registro */}
                   <section
+                    className="um-panel-card"
                     style={{
                       backgroundColor: '#ffffff',
                       border: '1px solid #e2e8f0',
@@ -2046,6 +1951,7 @@ export const ProjetosMelhoria = () => {
 
                   {/* Card 2: Projeto e Escopo + Descrição & Escopo (Conectados sem vão branco) */}
                   <section
+                    className="um-panel-card"
                     style={{
                       backgroundColor: '#ffffff',
                       border: '1px solid #e2e8f0',
@@ -2057,7 +1963,7 @@ export const ProjetosMelhoria = () => {
                       justifyContent: 'flex-start',
                     }}
                   >
-                    {/* Bloco Superior: Cabeçalho + Foto (88x88) + Título */}
+                    {/* Bloco Superior: Título + Foto em destaque */}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                         <h3
@@ -2076,191 +1982,167 @@ export const ProjetosMelhoria = () => {
                           <i className="bi bi-folder2-open" style={{ color: '#2563eb' }}></i>
                           <span>Projeto e Escopo</span>
                         </h3>
-                        <StatusBadge status={selected.status_atual} size="sm" showIcon />
                       </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                        {selected.miniatura_url ? (
-                          <div
-                            className="project-photo-frame"
-                            style={{
-                              width: '88px',
-                              height: '88px',
-                              flexShrink: 0,
-                              borderRadius: '10px',
-                              border: '1px solid #e2e8f0',
-                              backgroundColor: '#f8fafc',
-                              overflow: 'hidden',
-                              position: 'relative',
-                              cursor: 'zoom-in',
-                            }}
+                      <h4
+                        style={{
+                          fontSize: '15px',
+                          fontWeight: 700,
+                          color: '#0f172a',
+                          margin: 0,
+                          lineHeight: 1.3,
+                          overflowWrap: 'anywhere',
+                        }}
+                      >
+                        {selected.titulo || 'Projeto sem título cadastrado'}
+                      </h4>
+
+                      {selected.miniatura_url ? (
+                        <>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                            <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#64748b', letterSpacing: '0.04em', textTransform: 'uppercase' }}>
+                              Foto do Projeto
+                            </span>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                              <button
+                                type="button"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '4px 8px',
+                                  border: '1px solid #e2e8f0',
+                                  borderRadius: '7px',
+                                  backgroundColor: '#ffffff',
+                                  color: '#475569',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                                onClick={() => setImagePreviewOpen(true)}
+                                title="Ampliar foto do projeto"
+                              >
+                                <i className="bi bi-arrows-fullscreen" style={{ color: '#2563eb' }}></i>
+                                Ampliar
+                              </button>
+                              <label
+                                htmlFor={`trocar-foto-detalhes-${selected.id}`}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '4px 8px',
+                                  border: '1px solid #e2e8f0',
+                                  borderRadius: '7px',
+                                  backgroundColor: '#ffffff',
+                                  color: '#475569',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                  margin: 0,
+                                }}
+                                title="Trocar foto do projeto"
+                              >
+                                <i className="bi bi-camera text-primary"></i>
+                                Trocar
+                                <input
+                                  type="file"
+                                  id={`trocar-foto-detalhes-${selected.id}`}
+                                  accept="image/jpeg,image/png,image/webp"
+                                  className="d-none"
+                                  onChange={(event) => {
+                                    const file = event.target.files?.[0];
+                                    if (file) void uploadImage(file, selected.id);
+                                    event.currentTarget.value = '';
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '4px 8px',
+                                  border: '1px solid #fecaca',
+                                  borderRadius: '7px',
+                                  backgroundColor: '#fffafa',
+                                  color: '#dc2626',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                                onClick={() => {
+                                  setConfirmDialog({
+                                    isOpen: true,
+                                    title: 'Excluir Foto do Projeto',
+                                    message: 'Tem certeza que deseja apagar a foto deste projeto do banco e do servidor?',
+                                    confirmText: 'Sim, Excluir',
+                                    type: 'danger',
+                                    onConfirm: async () => {
+                                      setConfirmDialog(prev => ({ ...prev, isOpen: false }));
+                                      await removerFotoProjeto(selected.id);
+                                    }
+                                  });
+                                }}
+                                title="Remover foto do projeto"
+                              >
+                                <i className="bi bi-trash"></i>
+                                Remover
+                              </button>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="project-photo-wide project-photo-frame"
                             onClick={() => setImagePreviewOpen(true)}
                             title="Clique para ampliar a foto"
+                            aria-label={`Ampliar foto do projeto ${selected.titulo}`}
                           >
                             <img
                               src={selected.miniatura_url}
                               alt={`Foto do projeto ${selected.titulo}`}
                               style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                             />
-                            <div className="project-photo-overlay position-absolute d-flex align-items-center justify-content-center bg-dark bg-opacity-25 text-white opacity-0" style={{ inset: 0 }}>
+                            <span className="project-photo-overlay position-absolute d-flex align-items-center justify-content-center bg-dark bg-opacity-25 text-white opacity-0" style={{ inset: 0 }}>
                               <i className="bi bi-arrows-fullscreen fs-5"></i>
-                            </div>
-
-                            <label
-                              htmlFor={`trocar-foto-detalhes-${selected.id}`}
-                              className="btn btn-sm btn-light border shadow-sm rounded-circle d-flex align-items-center justify-content-center position-absolute top-0 start-0 m-1 p-0"
-                              style={{ width: 22, height: 22, zIndex: 5, cursor: 'pointer' }}
-                              title="Trocar foto do projeto"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <i className="bi bi-camera text-primary" style={{ fontSize: '0.68rem' }}></i>
-                              <input
-                                type="file"
-                                id={`trocar-foto-detalhes-${selected.id}`}
-                                accept="image/*"
-                                className="d-none"
-                                onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) void uploadImage(file, selected.id);
-                                }}
-                              />
-                            </label>
-
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger rounded-circle shadow-sm d-flex align-items-center justify-content-center position-absolute top-0 end-0 m-1 p-0"
-                              style={{ width: 22, height: 22, zIndex: 5 }}
-                              title="Excluir foto do projeto"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmDialog({
-                                  isOpen: true,
-                                  title: 'Excluir Foto do Projeto',
-                                  message: 'Tem certeza que deseja apagar a foto deste projeto do banco e do servidor?',
-                                  confirmText: 'Sim, Excluir',
-                                  type: 'danger',
-                                  onConfirm: async () => {
-                                    setConfirmDialog(prev => ({ ...prev, isOpen: false }));
-                                    await removerFotoProjeto(selected.id);
-                                  }
-                                });
-                              }}
-                            >
-                              <i className="bi bi-trash" style={{ fontSize: '0.65rem' }}></i>
-                            </button>
-                          </div>
-                        ) : (
-                          <label
-                            htmlFor={`adicionar-foto-detalhes-${selected.id}`}
-                            style={{
-                              width: '88px',
-                              height: '88px',
-                              padding: '8px',
-                              borderRadius: '10px',
-                              border: '1.5px dashed #cbd5e1',
-                              backgroundColor: '#f8fafc',
-                              display: 'flex',
-                              flexDirection: 'column',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '4px',
-                              textAlign: 'center',
-                              cursor: 'pointer',
-                              flexShrink: 0,
-                              margin: 0,
-                            }}
-                            title="Clique para adicionar foto do projeto"
-                          >
-                            <i className="bi bi-camera-fill" style={{ color: '#2563eb', fontSize: '16px', lineHeight: 1 }}></i>
-                            <span style={{ fontSize: '10px', lineHeight: 1.2, fontWeight: 700, color: '#2563eb' }}>
-                              + ADICIONAR FOTO
                             </span>
-                            <input
-                              type="file"
-                              id={`adicionar-foto-detalhes-${selected.id}`}
-                              accept="image/*"
-                              className="d-none"
-                              onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                if (file) void uploadImage(file, selected.id);
-                              }}
-                            />
-                          </label>
-                        )}
-
-                        <div style={{ minWidth: 0, flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-                          <span
-                            style={{
-                              fontSize: '10px',
-                              fontWeight: 700,
-                              textTransform: 'uppercase',
-                              letterSpacing: '0.04em',
-                              color: '#64748b',
-                              marginBottom: '3px',
-                            }}
-                          >
-                            Título do Projeto
+                          </button>
+                        </>
+                      ) : (
+                        <label
+                          htmlFor={`adicionar-foto-detalhes-${selected.id}`}
+                          className="project-photo-wide project-photo-placeholder"
+                          title="Clique para adicionar foto do projeto"
+                        >
+                          <i className="bi bi-camera-fill" style={{ color: '#2563eb', fontSize: '22px', lineHeight: 1 }}></i>
+                          <span style={{ color: '#1d4ed8', fontSize: '13px', fontWeight: 700 }}>
+                            Adicionar Foto do Projeto
                           </span>
-                          <h4
-                            style={{
-                              fontSize: '0.96rem',
-                              fontWeight: 700,
-                              color: '#0f172a',
-                              margin: '0 0 6px 0',
-                              lineHeight: 1.25,
-                              wordBreak: 'break-word',
+                          <span style={{ color: '#64748b', fontSize: '11px' }}>
+                            Clique para enviar (JPG, PNG ou WEBP)
+                          </span>
+                          <input
+                            type="file"
+                            id={`adicionar-foto-detalhes-${selected.id}`}
+                            accept="image/jpeg,image/png,image/webp"
+                            className="d-none"
+                            onChange={(event) => {
+                              const file = event.target.files?.[0];
+                              if (file) void uploadImage(file, selected.id);
+                              event.currentTarget.value = '';
                             }}
-                          >
-                            {selected.titulo}
-                          </h4>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            <span
-                              className="tabular-nums"
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                padding: '2px 8px',
-                                borderRadius: '6px',
-                                backgroundColor: '#f8fafc',
-                                border: '1px solid #e2e8f0',
-                                color: '#475569',
-                                fontSize: '11.5px',
-                                fontWeight: 600,
-                              }}
-                            >
-                              <i className="bi bi-upc-scan" style={{ color: '#64748b' }}></i>
-                              <span>{selected.referencia?.trim() || 'Sem ref.'}</span>
-                            </span>
-                            <span
-                              className="tabular-nums"
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                padding: '2px 8px',
-                                borderRadius: '6px',
-                                backgroundColor: '#f8fafc',
-                                border: '1px solid #e2e8f0',
-                                color: '#475569',
-                                fontSize: '11.5px',
-                                fontWeight: 600,
-                              }}
-                            >
-                              <i className="bi bi-clock-history" style={{ color: '#2563eb' }}></i>
-                              <span>{horasHHMM(totalHorasProjeto(selected))}</span>
-                            </span>
-                          </div>
-                        </div>
-                      </div>
+                          />
+                        </label>
+                      )}
                     </div>
 
                     {/* Bloco Inferior: Descrição & Escopo conectado por linha divisória sutil */}
                     <div
                       style={{
                         borderTop: '1px solid #f1f5f9',
-                        marginTop: '14px',
-                        paddingTop: '14px',
+                        marginTop: '12px',
+                        paddingTop: '12px',
                         display: 'flex',
                         flexDirection: 'column',
                         flex: '1 1 auto',
@@ -2404,12 +2286,13 @@ export const ProjetosMelhoria = () => {
                         <div
                           className="custom-scrollbar"
                           style={{
-                            padding: '12px 14px',
+                            padding: '10px 12px',
                             backgroundColor: '#f8fafc',
                             border: '1px solid #e2e8f0',
                             borderRadius: '10px',
                             overflowY: 'auto',
-                            maxHeight: '104px',
+                            minHeight: '72px',
+                            maxHeight: '110px',
                             flex: '1 1 auto',
                             cursor: 'pointer',
                           }}
@@ -2426,10 +2309,10 @@ export const ProjetosMelhoria = () => {
                       ) : (
                         <div
                           style={{
-                            padding: '18px 14px',
+                            padding: '10px 12px',
                             borderRadius: '10px',
                             background: '#f8fafc',
-                            border: '1px dashed #cbd5e1',
+                            border: '1px solid #e2e8f0',
                             display: 'flex',
                             flexDirection: 'column',
                             alignItems: 'center',
@@ -2438,6 +2321,9 @@ export const ProjetosMelhoria = () => {
                             textAlign: 'center',
                             cursor: 'pointer',
                             flex: '1 1 auto',
+                            minHeight: '72px',
+                            maxHeight: '110px',
+                            overflowY: 'auto',
                           }}
                           onClick={() => {
                             setEscopoTexto('');
@@ -2455,7 +2341,7 @@ export const ProjetosMelhoria = () => {
 
                   {/* Card 3: Valor Total Imobilizado */}
                   <section
-                    className="um-value-card"
+                    className="um-value-card um-panel-card"
                     style={{
                       background: 'linear-gradient(to right, #ecfdf5, #f0fdfa)',
                       border: '1px solid #a7f3d0',
@@ -2539,6 +2425,7 @@ export const ProjetosMelhoria = () => {
 
                 {/* COLUNA DIREITA */}
                 <div
+                  className="um-panel-col"
                   style={{
                     gridColumn: 'span 7 / span 7',
                     display: 'flex',
@@ -2550,6 +2437,7 @@ export const ProjetosMelhoria = () => {
                 >
                   {/* Card 1: Progresso do Projeto */}
                   <section
+                    className="um-panel-card"
                     style={{
                       backgroundColor: '#ffffff',
                       border: '1px solid #e2e8f0',
@@ -2650,6 +2538,7 @@ export const ProjetosMelhoria = () => {
 
                   {/* Card 2: Ações e Gerenciamento */}
                   <section
+                    className="um-panel-card"
                     style={{
                       backgroundColor: '#ffffff',
                       border: '1px solid #e2e8f0',
@@ -2801,6 +2690,7 @@ export const ProjetosMelhoria = () => {
 
                   {/* Card 3: Apontamento de Horas (Alinhado na base com Valor Total Imobilizado) */}
                   <section
+                    className="um-panel-card"
                     style={{
                       backgroundColor: '#ffffff',
                       border: '1px solid #e2e8f0',
@@ -3031,7 +2921,7 @@ export const ProjetosMelhoria = () => {
                           gap: '8px',
                           cursor: 'pointer',
                         }}
-                        onClick={() => void openHours('Execucao')}
+                        onClick={() => void openHours('Montagem')}
                         title="Clique para lançar horas de Montagem"
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -3055,10 +2945,10 @@ export const ProjetosMelhoria = () => {
                         <div style={{ borderTop: '1px solid rgba(220, 38, 38, 0.14)', width: '100%' }} />
                         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '4px' }}>
                           <span className="tabular-nums" style={{ fontSize: '1.18rem', fontWeight: 800, color: '#0f172a', lineHeight: 1 }}>
-                            {Number(selected.horas_execucao || 0).toFixed(1)}h
+                            {Number(selected.horas_montagem || 0).toFixed(1)}h
                           </span>
                           <span className="tabular-nums" style={{ fontSize: '11.5px', fontWeight: 600, color: '#475569' }}>
-                            {horasHHMM(selected.horas_execucao || 0)}
+                            {horasHHMM(selected.horas_montagem || 0)}
                           </span>
                         </div>
                         <div>
@@ -3092,6 +2982,7 @@ export const ProjetosMelhoria = () => {
 
             {/* RODAPÉ (IDÊNTICO AO MODAL GESTÃO DO GABARITO) */}
             <div
+              className="app-modal-footer"
               style={{
                 padding: '12px 20px',
                 backgroundColor: '#ffffff',
@@ -3174,7 +3065,7 @@ export const ProjetosMelhoria = () => {
               {[
                 { label: 'Projeto', hours: selected.horas_projeto, icon: 'bi-rulers', color: 'project' },
                 { label: 'Cadastro', hours: selected.horas_cadastro, icon: 'bi-keyboard', color: 'cadastro' },
-                { label: 'Montagem', hours: selected.horas_execucao, icon: 'bi-fire', color: 'execucao' }
+                { label: 'Montagem', hours: selected.horas_montagem, icon: 'bi-fire', color: 'execucao' }
               ].map(category => (
                 <div className={`project-hours-summary-row project-hours-summary-${category.color}`} key={category.label}>
                   <span><i className={`bi ${category.icon}`}></i>{category.label}</span>
@@ -3183,7 +3074,7 @@ export const ProjetosMelhoria = () => {
               ))}
               <div className="project-hours-summary-total">
                 <span>TOTAL GERAL</span>
-                <strong>{horasHHMM(numero(selected.horas_projeto) + numero(selected.horas_cadastro) + numero(selected.horas_execucao))}</strong>
+                <strong>{horasHHMM(totalHorasProjeto(selected))}</strong>
               </div>
             </div>
           </section>
@@ -3191,14 +3082,14 @@ export const ProjetosMelhoria = () => {
       )}
       {selected && costDetailsOpen && (
         <div className="project-cost-modal-backdrop" role="presentation" onClick={() => setCostDetailsOpen(false)}>
-          <section className="project-cost-modal rounded-4 shadow-lg" role="dialog" aria-modal="true" aria-labelledby="project-cost-title" onClick={event => event.stopPropagation()}>
-            <header className="d-flex justify-content-between align-items-center gap-3 px-4 py-3 border-bottom bg-light">
+          <section className="project-cost-modal rounded-4 shadow-lg app-adaptive-modal" role="dialog" aria-modal="true" aria-labelledby="project-cost-title" onClick={event => event.stopPropagation()}>
+            <header className="app-modal-header d-flex justify-content-between align-items-center gap-3 px-4 py-3 border-bottom bg-light flex-shrink-0">
               <h2 id="project-cost-title" className="h6 fw-bold text-secondary text-uppercase mb-0" style={{ letterSpacing: '0.5px' }}>
                 <i className="bi bi-bar-chart-steps me-2 text-info"></i>Detalhamento e Relatório de Custos
               </h2>
               <button type="button" className="btn-close" aria-label="Fechar detalhamento de custos" onClick={() => setCostDetailsOpen(false)} />
             </header>
-            <div className="p-3 p-md-4">
+            <div className="app-modal-body app-modal-scroll p-3 p-md-4" style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
               <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
                 <div>
                   <div className="text-muted small text-uppercase fw-bold">Projeto de Infraestrutura</div>
@@ -3211,7 +3102,7 @@ export const ProjetosMelhoria = () => {
                 <div className="col-6">
                   <div className="project-cost-summary-card rounded-3 p-3 text-center h-100">
                     <span className="d-block text-muted fw-bold text-uppercase mb-1" style={{ fontSize: '0.7rem' }}>Horas Investidas</span>
-                    <span className="text-dark fw-bold fs-4">{horasHHMM(selected.horas)} <span className="fs-6 fw-normal text-muted">h</span></span>
+                    <span className="text-dark fw-bold fs-4">{horasHHMM(totalHorasProjeto(selected))} <span className="fs-6 fw-normal text-muted">h</span></span>
                   </div>
                 </div>
                 <div className="col-6">
@@ -3234,7 +3125,7 @@ export const ProjetosMelhoria = () => {
                     <span className="text-dark fw-bold text-nowrap">{moeda(numero(selected.custo_material))}</span>
                   </div>
                   <div className="d-flex justify-content-between align-items-center gap-3 p-2 px-3 rounded-3 project-cost-row">
-                    <span className="text-muted fw-bold"><i className="bi bi-person-workspace me-2 text-secondary"></i>Mão de obra e execução ({horasHHMM(selected.horas)} × {moeda(CUSTO_HORA)}/h)</span>
+                    <span className="text-muted fw-bold"><i className="bi bi-person-workspace me-2 text-secondary"></i>Mão de obra e execução ({horasHHMM(totalHorasProjeto(selected))} × {moeda(CUSTO_HORA)}/h)</span>
                     <span className="text-dark fw-bold text-nowrap">{moeda(financeiro(selected).labor)}</span>
                   </div>
                   <div className="project-cost-hours rounded-3 p-2 px-3 mt-2">
@@ -3242,7 +3133,7 @@ export const ProjetosMelhoria = () => {
                     <div className="d-flex flex-wrap justify-content-between gap-2 small">
                       <span><i className="bi bi-rulers text-primary me-1"></i>Projeto: <strong>{horasHHMM(selected.horas_projeto)}</strong></span>
                       <span><i className="bi bi-keyboard text-secondary me-1"></i>Cadastro: <strong>{horasHHMM(selected.horas_cadastro)}</strong></span>
-                      <span><i className="bi bi-fire text-danger me-1"></i>Montagem: <strong>{horasHHMM(selected.horas_execucao)}</strong></span>
+                      <span><i className="bi bi-fire text-danger me-1"></i>Montagem: <strong>{horasHHMM(selected.horas_montagem)}</strong></span>
                     </div>
                   </div>
                 </div>
@@ -3253,7 +3144,7 @@ export const ProjetosMelhoria = () => {
               </div>
               <p className="small text-muted mt-3 mb-0"><i className="bi bi-info-circle me-1"></i>O valor é composto pelos materiais e pela mão de obra calculada a {moeda(CUSTO_HORA)} por hora (60 × 1,4 × H).</p>
             </div>
-            <footer className="px-4 py-3 border-top d-flex justify-content-end">
+            <footer className="app-modal-footer px-4 py-3 border-top d-flex justify-content-end flex-shrink-0 bg-white">
               <button type="button" className="btn btn-primary rounded-3 px-4" onClick={() => setCostDetailsOpen(false)}>Voltar ao Projeto</button>
             </footer>
           </section>
@@ -3324,9 +3215,7 @@ export const ProjetosMelhoria = () => {
               <div>
                 <h2 id="project-delete-title" className="h5 fw-bold text-dark mb-2">Confirmar exclusão</h2>
                 <p id="project-delete-description" className="text-secondary mb-0">
-                  {pendingDelete.type === 'project'
-                    ? <>Deseja excluir o projeto <strong>{pendingDelete.project.referencia}</strong>? Esta ação não pode ser desfeita.</>
-                    : 'Deseja excluir esta sessão de horas? Esta ação não pode ser desfeita.'}
+                  Deseja excluir o projeto <strong>{pendingDelete.project.referencia}</strong>? Esta ação não pode ser desfeita.
                 </p>
               </div>
             </div>
@@ -3359,7 +3248,12 @@ export const ProjetosMelhoria = () => {
         .project-photo-frame:hover .project-photo-overlay { opacity: 1 !important; }
         .project-photo-overlay { transition: opacity .2s ease; }
         .project-photo-placeholder { transition: border-color .2s ease, background-color .2s ease, transform .2s ease; }
-        .project-photo-placeholder:hover { border-color: #2563eb !important; background-color: #eff6ff !important; transform: translateY(-1px); }
+        .project-photo-placeholder:hover { border-color: #93c5fd !important; background-color: #eff6ff !important; transform: none; }
+        .project-photo-wide { width: 100%; height: 160px; box-sizing: border-box; border-radius: 12px; overflow: hidden; position: relative; }
+        button.project-photo-wide { display: block; padding: 0; border: 1px solid #e2e8f0; background: #f8fafc; cursor: zoom-in; }
+        label.project-photo-wide { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; margin: 0; padding: 12px; border: 1.5px dashed #cbd5e1; background: #f8fafc; cursor: pointer; text-align: center; }
+        label.project-photo-wide:hover { border-color: #93c5fd !important; background: #eff6ff !important; }
+        @media (max-height: 780px) { .project-photo-wide { height: 125px; } }
         .project-desc-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; transition: border-color .2s ease, background-color .2s ease; }
         .project-desc-box:hover { border-color: #cbd5e1; }
         .project-desc-box-editing { display: flex; flex-direction: column; min-height: 140px; }
@@ -3455,14 +3349,14 @@ export const ProjetosMelhoria = () => {
         .project-hours-summary-link { padding: .15rem .25rem; border: 0; background: transparent; color: #2563eb; font-size: .8rem; font-weight: 700; text-decoration: none; }
         .project-hours-summary-link:hover { color: #1d4ed8; text-decoration: underline; }
         .project-hours-summary-link:focus-visible, .project-hours-summary-close:focus-visible { outline: 3px solid rgba(59, 130, 246, .38); outline-offset: 3px; }
-        .project-hours-summary-backdrop { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(15, 23, 42, .58); backdrop-filter: blur(4px); animation: project-cost-enter .18s ease-out; }
-        .project-hours-summary-dialog { width: min(100%, 445px); overflow: hidden; border: 1px solid #e2e8f0; border-radius: 18px; background: #f8fafc; box-shadow: 0 24px 64px rgba(15, 23, 42, .24); }
-        .project-hours-summary-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.25rem; border-bottom: 1px solid #e2e8f0; background: #fff; }
+        .project-hours-summary-backdrop { position: fixed; inset: 0; z-index: 2200; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; background: rgba(15, 23, 42, .58); backdrop-filter: blur(4px); animation: project-cost-enter .18s ease-out; }
+        .project-hours-summary-dialog { width: min(94vw, 445px); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid #e2e8f0; border-radius: 18px; background: #f8fafc; box-shadow: 0 24px 64px rgba(15, 23, 42, .24); }
+        .project-hours-summary-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.25rem; border-bottom: 1px solid #e2e8f0; background: #fff; flex-shrink: 0; }
         .project-hours-summary-header h2 { margin: 0 0 .25rem; color: #1f2937; font-size: 1rem; font-weight: 800; }
         .project-hours-summary-header > div > span { color: #64748b; font-size: .8rem; }
         .project-hours-summary-close { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border: 1px solid #e2e8f0; border-radius: 50%; background: #f8fafc; color: #64748b; transition: background .18s ease, color .18s ease; }
         .project-hours-summary-close:hover { background: #e2e8f0; color: #1f2937; }
-        .project-hours-summary-body { display: flex; flex-direction: column; gap: .55rem; padding: 1rem 1.25rem 1.25rem; }
+        .project-hours-summary-body { display: flex; flex-direction: column; gap: .55rem; padding: 1rem 1.25rem 1.25rem; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
         .project-hours-summary-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 44px; padding: .55rem .8rem; border: 1px solid #e2e8f0; border-radius: 13px; background: #fff; }
         .project-hours-summary-row > span { display: inline-flex; align-items: center; gap: .55rem; font-weight: 600; }
         .project-hours-summary-row > strong { color: #1f2937; font-size: .9rem; }
@@ -3472,8 +3366,8 @@ export const ProjetosMelhoria = () => {
         .project-hours-summary-total { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: .35rem; padding: .8rem; border: 1px solid #bfdbfe; border-radius: 14px; background: #dbeafe; color: #2563eb; }
         .project-hours-summary-total > span { font-size: .78rem; font-weight: 800; }
         .project-hours-summary-total > strong { font-size: 1.35rem; font-weight: 800; }
-        .project-cost-modal-backdrop { position: fixed; inset: 0; z-index: 1150; padding: 1rem; background: rgba(15, 23, 42, .58); display: flex; align-items: center; justify-content: center; animation: project-cost-enter .18s ease-out; }
-        .project-cost-modal { width: min(100%, 760px); max-height: calc(100vh - 2rem); overflow-y: auto; background: #f8fafc; border: 1px solid #e2e8f0; }
+        .project-cost-modal-backdrop { position: fixed; inset: 0; z-index: 2150; padding: 16px; box-sizing: border-box; background: rgba(15, 23, 42, .58); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; animation: project-cost-enter .18s ease-out; }
+        .project-cost-modal { width: min(94vw, 760px); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; background: #f8fafc; border: 1px solid #e2e8f0; }
         .project-cost-summary-card { background: #f8fafc; border: 1px solid rgba(148, 163, 184, .25); transition: transform .2s ease, box-shadow .2s ease; }
         .project-cost-summary-card:hover { transform: translateY(-2px); box-shadow: 0 8px 16px -10px rgba(15, 23, 42, .3); }
         .project-cost-row { transition: background-color .18s ease; }
@@ -3482,12 +3376,16 @@ export const ProjetosMelhoria = () => {
         .project-cost-total::before { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(135deg, rgba(59,130,246,.1), transparent 70%); }
         .project-cost-total > * { position: relative; }
         .project-cost-hours { background: #f8fafc; border: 1px solid #e2e8f0; }
-        .project-form-backdrop { position: fixed; inset: 0; z-index: 1250 !important; display: flex !important; align-items: center; justify-content: center; overflow-y: auto; padding: 1rem; background: rgba(15, 23, 42, .65); backdrop-filter: blur(4px); }
-        .project-form-dialog { width: min(100%, 960px); max-width: 960px; margin: auto; }
-        .project-form-dialog .modal-content { max-height: calc(100vh - 2rem); border-radius: 20px !important; overflow: hidden; }
-        .project-edit-form { display: flex; flex-direction: column; }
-        .project-form-header { border-bottom: 1px solid #e2e8f0 !important; }
-        .project-form-body { min-height: 0; overflow-y: auto; padding: 1.25rem !important; background: #f8fafc; }
+        .project-form-backdrop { position: fixed; inset: 0; z-index: 2250 !important; display: flex !important; align-items: center; justify-content: center; overflow: hidden; padding: 16px; box-sizing: border-box; background: rgba(15, 23, 42, .65); backdrop-filter: blur(4px); }
+        .project-form-dialog { width: min(94vw, 960px); max-width: 960px; margin: 0; max-height: calc(100dvh - 32px); display: flex; flex-direction: column; }
+        .project-form-dialog .modal-content { max-height: calc(100dvh - 32px); border-radius: 20px !important; overflow: hidden; display: flex; flex-direction: column; }
+        .project-edit-form { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); overflow: hidden; }
+        .project-form-header { border-bottom: 1px solid #e2e8f0 !important; flex-shrink: 0; }
+        .project-form-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 1.25rem !important; background: #f8fafc; }
+        .project-form-body::-webkit-scrollbar { width: 6px; height: 6px; }
+        .project-form-body::-webkit-scrollbar-track { background: transparent; }
+        .project-form-body::-webkit-scrollbar-thumb { background-color: #cbd5e1; border-radius: 999px; }
+        .project-form-footer { border-top: 1px solid #e2e8f0 !important; flex-shrink: 0; }
         .project-form-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(280px, 1fr); grid-template-areas: "data photo" "cost photo"; gap: 1rem; align-items: stretch; }
         .project-form-card { min-width: 0; padding: 1.25rem; border: 1px solid #e2e8f0; border-radius: 14px; background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .05); }
         .project-form-data-card { grid-area: data; }
@@ -3540,11 +3438,11 @@ export const ProjetosMelhoria = () => {
           .project-form-value-total > strong { font-size: 1.05rem; }
           .project-form-footer .btn { padding-inline: .75rem; }
         }
-        .project-image-overlay { position: fixed; inset: 0; z-index: 1200; background: rgba(15, 23, 42, .9); display: flex; align-items: center; justify-content: center; padding: 2rem; cursor: zoom-out; }
-        .project-image-overlay img { max-width: min(100%, 1200px); max-height: 90vh; object-fit: contain; border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
-        .project-image-close { position: absolute; top: 1.5rem; right: 1.5rem; }
-        .project-delete-backdrop { position: fixed; inset: 0; z-index: 1300; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(15, 23, 42, .6); }
-        .project-delete-dialog { width: min(100%, 440px); animation: project-cost-enter .18s ease-out; }
+        .project-image-overlay { position: fixed; inset: 0; z-index: 9999; background: rgba(15, 23, 42, .9); display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; cursor: zoom-out; }
+        .project-image-overlay img { max-width: min(94vw, 1200px); max-height: calc(100dvh - 84px); object-fit: contain; border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
+        .project-image-close { position: absolute; top: 1rem; right: 1rem; z-index: 10000; }
+        .project-delete-backdrop { position: fixed; inset: 0; z-index: 2300; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; background: rgba(15, 23, 42, .6); backdrop-filter: blur(4px); }
+        .project-delete-dialog { width: min(94vw, 440px); max-height: calc(100dvh - 32px); overflow-y: auto; animation: project-cost-enter .18s ease-out; }
         .project-delete-icon { width: 44px; height: 44px; color: #dc2626; background: #fee2e2; }
         .cursor-pointer { cursor: pointer; }
         .hover-border-primary:hover { border-color: #0d6efd !important; }

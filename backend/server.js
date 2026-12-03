@@ -10,38 +10,129 @@ const fs = require('fs');
 
 const app = express();
 
-// Função auxiliar para consolidar totais no banco
-async function atualizarDatasGabarito(gabarito_id) {
-  try {
-    const [projRows] = await db.query("SELECT MIN(CONCAT(data_apontamento, ' ', IFNULL(hora_inicio, '00:00:00'))) as dt_inicio, MAX(CONCAT(data_apontamento, ' ', IFNULL(hora_fim, '23:59:59'))) as dt_fim FROM gabarito_apontamentos_horas WHERE gabarito_id = ? AND categoria = 'Projeto'", [gabarito_id]);
-    const pInicio = projRows[0]?.dt_inicio || null;
-    const pFim = projRows[0]?.dt_fim || null;
+const CUSTO_HORA_PADRAO = 60 * 1.4;
+const arredondar2 = (valor) => Math.round((Number(valor) || 0) * 100) / 100;
 
-    const [cadRows] = await db.query("SELECT MIN(CONCAT(data_apontamento, ' ', IFNULL(hora_inicio, '00:00:00'))) as dt_inicio, MAX(CONCAT(data_apontamento, ' ', IFNULL(hora_fim, '23:59:59'))) as dt_fim FROM gabarito_apontamentos_horas WHERE gabarito_id = ? AND categoria = 'Cadastro'", [gabarito_id]);
-    const cInicio = cadRows[0]?.dt_inicio || null;
-    const cFim = cadRows[0]?.dt_fim || null;
+const normalizarCategoriaHoras = (categoria) => {
+  if (categoria === 'Projeto' || categoria === 'Cadastro' || categoria === 'Montagem') return categoria;
+  if (['Execucao', 'Execução', 'Montagem/Solda', 'Montagem/Execução', 'Solda'].includes(categoria)) return 'Montagem';
+  return null;
+};
 
-    await db.query(`UPDATE gabaritos SET hora_inicio_projeto = ?, hora_fim_projeto = ?, hora_inicio_cadastro = ?, hora_fim_cadastro = ? WHERE id = ?`, [pInicio, pFim, cInicio, cFim, gabarito_id]);
-  } catch (e) {
-    console.error("Erro ao atualizar datas: ", e);
+const atualizarHorasDiretas = async (entidadeTipo, entidadeId, payload = {}, executor = db) => {
+  const isGabarito = entidadeTipo === 'gabarito';
+  const isProjetoInfra = entidadeTipo === 'projeto_infra';
+  if (!isGabarito && !isProjetoInfra) {
+    throw new Error(`Tipo de entidade inválido para apontamento de horas: ${entidadeTipo}`);
   }
-}
 
-async function recalcularCustosGabarito(gabarito_id) {
-  try {
-    const [gabRows] = await db.query('SELECT valor_total FROM gabaritos WHERE id = ?', [gabarito_id]);
-    if (!gabRows || gabRows.length === 0) return;
-    const valorBase = parseFloat(gabRows[0].valor_total) || 0;
+  const tabela = isGabarito ? 'gabaritos' : 'projetos_melhoria';
+  const colunaMaterial = isGabarito ? 'mp_custo_transformacao' : 'custo_material';
 
-    const [altRows] = await db.query('SELECT SUM(custo_total_alteracao) as somaAlt FROM gabarito_alteracoes WHERE gabarito_id = ? AND tipo_classificacao = ?', [gabarito_id, 'Melhoria']);
-    const somaAlt = parseFloat(altRows[0].somaAlt) || 0;
+  const [rows] = await executor.query(
+    `SELECT id, \`${colunaMaterial}\` AS custo_base_mat, horas_projeto, horas_cadastro, horas_montagem
+       FROM \`${tabela}\`
+      WHERE id = ?
+      FOR UPDATE`,
+    [entidadeId]
+  );
 
-    const custoTotalGabarito = valorBase + somaAlt;
-    await db.query('UPDATE gabaritos SET custo_total_gabarito = ? WHERE id = ?', [custoTotalGabarito, gabarito_id]);
-  } catch (erro) {
-    console.error('Erro ao recalcular custos: ', erro);
+  if (!rows || rows.length === 0) {
+    return null;
   }
-}
+
+  const atual = rows[0];
+  let horasProjeto = arredondar2(atual.horas_projeto);
+  let horasCadastro = arredondar2(atual.horas_cadastro);
+  let horasMontagem = arredondar2(atual.horas_montagem);
+
+  const temCamposDiretos =
+    payload.horas_projeto !== undefined ||
+    payload.horas_cadastro !== undefined ||
+    payload.horas_montagem !== undefined;
+
+  if (temCamposDiretos) {
+    if (payload.horas_projeto !== undefined) {
+      const v = Number(payload.horas_projeto);
+      if (!Number.isFinite(v) || v < 0) throw new Error('Valor inválido para horas_projeto.');
+      horasProjeto = arredondar2(v);
+    }
+    if (payload.horas_cadastro !== undefined) {
+      const v = Number(payload.horas_cadastro);
+      if (!Number.isFinite(v) || v < 0) throw new Error('Valor inválido para horas_cadastro.');
+      horasCadastro = arredondar2(v);
+    }
+    if (payload.horas_montagem !== undefined) {
+      const v = Number(payload.horas_montagem);
+      if (!Number.isFinite(v) || v < 0) throw new Error('Valor inválido para horas_montagem.');
+      horasMontagem = arredondar2(v);
+    }
+  } else {
+    const categoriaNormalizada = normalizarCategoriaHoras(payload.categoria);
+    const valorHoras = Number(payload.horas);
+    const modo = payload.modo === 'definir' ? 'definir' : 'somar';
+
+    if (!categoriaNormalizada || !Number.isFinite(valorHoras)) {
+      throw new Error('Categoria e quantidade de horas válidas são obrigatórias.');
+    }
+    if (modo === 'definir' && valorHoras < 0) {
+      throw new Error('O total de horas não pode ser negativo.');
+    }
+    if (modo === 'somar' && valorHoras === 0) {
+      throw new Error('Informe uma quantidade de horas diferente de zero.');
+    }
+
+    if (categoriaNormalizada === 'Projeto') {
+      horasProjeto = modo === 'definir' ? arredondar2(valorHoras) : Math.max(0, arredondar2(horasProjeto + valorHoras));
+    } else if (categoriaNormalizada === 'Cadastro') {
+      horasCadastro = modo === 'definir' ? arredondar2(valorHoras) : Math.max(0, arredondar2(horasCadastro + valorHoras));
+    } else {
+      horasMontagem = modo === 'definir' ? arredondar2(valorHoras) : Math.max(0, arredondar2(horasMontagem + valorHoras));
+    }
+  }
+
+  const horasTotal = arredondar2(horasProjeto + horasCadastro + horasMontagem);
+  const custoMaoObra = arredondar2(horasTotal * CUSTO_HORA_PADRAO);
+  const custoMat = arredondar2(atual.custo_base_mat);
+  const valorFinal = arredondar2(custoMat + custoMaoObra);
+
+  if (isGabarito) {
+    await executor.query(
+      `UPDATE gabaritos
+          SET horas_projeto = ?,
+              horas_cadastro = ?,
+              horas_montagem = ?,
+              horas_total = ?,
+              media_projeto_execucao = ?,
+              valor_total = ?
+        WHERE id = ?`,
+      [horasProjeto, horasCadastro, horasMontagem, horasTotal, custoMaoObra, valorFinal, entidadeId]
+    );
+  } else {
+    await executor.query(
+      `UPDATE projetos_melhoria
+          SET horas_projeto = ?,
+              horas_cadastro = ?,
+              horas_montagem = ?,
+              horas_total = ?,
+              custo_mao_obra = ?,
+              valor_imobilizado = ?
+        WHERE id = ?`,
+      [horasProjeto, horasCadastro, horasMontagem, horasTotal, custoMaoObra, valorFinal, entidadeId]
+    );
+  }
+
+  return {
+    horas_projeto: horasProjeto,
+    horas_cadastro: horasCadastro,
+    horas_montagem: horasMontagem,
+    horas_total: horasTotal,
+    custo_mao_obra: custoMaoObra,
+    media_projeto_execucao: custoMaoObra,
+    valor_total: valorFinal,
+    valor_imobilizado: valorFinal,
+  };
+};
 
 app.use(cors());
 app.use(express.json());
@@ -134,12 +225,32 @@ async function testarConexao() {
 testarConexao();
 
 // Função auxiliar para datas
-const formatarData = (data) => {
+const formatarDataISO = (data) => {
   if (!data) return '';
-  const d = new Date(data);
-  const dia = String(d.getUTCDate()).padStart(2, '0');
-  const mes = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const ano = d.getUTCFullYear();
+  if (typeof data === 'string') {
+    const datePart = /^(\d{4}-\d{2}-\d{2})/.exec(data.trim());
+    if (datePart) return datePart[1];
+  }
+  const d = data instanceof Date ? data : new Date(data);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+const formatarDataHoraISO = (data) => {
+  if (!data) return '';
+  if (typeof data === 'string') {
+    const dateTimeParts = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(data.trim());
+    if (dateTimeParts) return `${dateTimeParts[1]}T${dateTimeParts[2]}`;
+  }
+  const d = data instanceof Date ? data : new Date(data);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${formatarDataISO(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+};
+
+const formatarData = (data) => {
+  const iso = formatarDataISO(data);
+  if (!iso) return '';
+  const [ano, mes, dia] = iso.split('-');
   return `${dia}/${mes}/${ano}`;
 };
 
@@ -152,15 +263,18 @@ app.get('/api/dashboard', async (req, res) => {
     const gabaritosComHistorico = async (lista) => {
       return await Promise.all(lista.map(async (gab) => {
         const [hist] = await db.query('SELECT status, data_mudanca FROM gabarito_historico WHERE gabarito_id = ? ORDER BY data_mudanca ASC', [gab.id]);
+        const [alts] = await db.query('SELECT revisao, tipo_classificacao FROM gabarito_alteracoes WHERE gabarito_id = ? ORDER BY id DESC', [gab.id]);
+        const lastMelhoria = alts.find(a => a.tipo_classificacao === 'Melhoria' || !a.tipo_classificacao);
         return {
           id: String(gab.id),
           referencia: gab.referencia,
           nome: gab.nome,
           conjunto: gab.conjunto,
           refConjunto: gab.ref_conjunto,
+          modeloMaquina: gab.modelo_maquina || '',
           data: formatarData(gab.data_criacao),
           status: gab.status_atual,
-          revisao: gab.revisao,
+          revisao: lastMelhoria ? lastMelhoria.revisao : 'Rev 00',
           historico: hist.map(h => ({ status: h.status, data: formatarData(h.data_mudanca) }))
         };
       }));
@@ -168,24 +282,8 @@ app.get('/api/dashboard', async (req, res) => {
 
     const todosGabaritos = await gabaritosComHistorico(gabaritos);
 
-    const [its] = await db.query('SELECT * FROM its');
-    const itsComHistorico = async (lista) => {
-      return await Promise.all(lista.map(async (it) => {
-        const [revs] = await db.query('SELECT revisao, motivo, data FROM it_revisoes WHERE it_id = ?', [it.id]);
-        return {
-          id: String(it.id), codigo: it.codigo, titulo: it.titulo,
-          aplicacao: it.aplicacao, revisao: it.revisao_atual,
-          data: formatarData(it.data), autor: it.autor,
-          historico: revs.map(r => ({ revisao: r.revisao, motivo: r.motivo, data: formatarData(r.data) }))
-        };
-      }));
-    };
-
-    const todasITs = await itsComHistorico(its);
-
     res.json({
-      gabaritos: todosGabaritos,
-      its: todasITs
+      gabaritos: todosGabaritos
     });
   } catch (erro) {
     res.status(500).json({ erro: "Erro interno no servidor" });
@@ -201,12 +299,12 @@ app.get('/api/gabaritos', async (req, res) => {
       SELECT 
         g.*,
         COALESCE((
-          SELECT SUM(mp_custo_transformacao + (horas * 60 * 1.4)) 
+          SELECT SUM(custo_total_alteracao)
           FROM gabarito_alteracoes 
           WHERE gabarito_id = g.id AND tipo_classificacao = 'Melhoria'
         ), 0) AS custo_alteracoes_total,
         COALESCE((
-          SELECT SUM(mp_custo_transformacao + (horas * 60 * 1.4)) 
+          SELECT SUM(custo_total_alteracao)
           FROM gabarito_alteracoes 
           WHERE gabarito_id = g.id AND tipo_classificacao = 'Manutenção'
         ), 0) AS custo_manutencoes_total
@@ -220,22 +318,22 @@ app.get('/api/gabaritos', async (req, res) => {
 
       const [alts] = await db.query('SELECT * FROM gabarito_alteracoes WHERE gabarito_id = ? ORDER BY id DESC', [gab.id]);
 
-      const valor_total_consolidado = gab.custo_total_gabarito || (parseFloat(gab.valor_total) || 0);
+      const custoBase = parseFloat(gab.valor_total) || 0;
+      const valor_total_consolidado = custoBase + (parseFloat(gab.custo_alteracoes_total) || 0);
 
       return {
         id: String(gab.id),
-        referencia: gab.referencia,
+        referencia: gab.referencia || '',
         nome: gab.nome,
         conjunto: gab.conjunto,
         ref_conjunto: gab.ref_conjunto,
-        ref_maquina: gab.ref_maquina,
-        desc_maquina: gab.desc_maquina,
+        modelo_maquina: gab.modelo_maquina || '',
+        codigo_contabil: gab.codigo_contabil,
         data_criacao: formatarData(gab.data_criacao),
         data_conclusao: gab.data_conclusao ? formatarData(gab.data_conclusao) : null,
         status_atual: gab.status_atual,
         tamanho: gab.tamanho,
         qtd: gab.qtd,
-        horas: gab.horas,
         mp_custo_transformacao: gab.mp_custo_transformacao,
         media_projeto_execucao: gab.media_projeto_execucao,
         valor_total: parseFloat(gab.valor_total) || 0, // Base original
@@ -245,7 +343,8 @@ app.get('/api/gabaritos', async (req, res) => {
         custo_manutencoes_total: parseFloat(gab.custo_manutencoes_total) || 0,
         horas_projeto: parseFloat(gab.horas_projeto) || 0,
         horas_cadastro: parseFloat(gab.horas_cadastro) || 0,
-        horas_execucao: parseFloat(gab.horas_execucao) || 0,
+        horas_montagem: parseFloat(gab.horas_montagem) || 0,
+        horas_total: parseFloat(gab.horas_total) || 0,
         miniatura_disp: gab.miniatura_disp,
         miniatura_conj: gab.miniatura_conj,
 
@@ -256,6 +355,7 @@ app.get('/api/gabaritos', async (req, res) => {
         motivo: alts.length > 0 ? alts[0].motivo : '',
 
         lista_alteracoes: alts.map(a => ({
+          id: a.id,
           revisao: a.revisao,
           motivo: a.motivo,
           data: formatarData(a.data_solicitacao),
@@ -283,42 +383,38 @@ app.get('/api/gabaritos', async (req, res) => {
 // =========================================================
 app.post('/api/gabaritos', async (req, res) => {
   const {
-    referencia, nome, conjunto, ref_conjunto, ref_maquina, desc_maquina,
-    tamanho, qtd, mp_custo_transformacao,
+    referencia, nome, conjunto, ref_conjunto, modelo_maquina,
+    codigo_contabil, tamanho, qtd, mp_custo_transformacao,
     status_atual, data_criacao,
     miniatura_disp, miniatura_conj
   } = req.body;
 
-  // Horas totais de execução = Projeto + Cadastro + Montagem (coluna horas_execucao)
-  const hProj = parseFloat(req.body.horas_projeto) || 0;
-  const hCad = parseFloat(req.body.horas_cadastro) || 0;
-  const hMont = parseFloat(req.body.horas_execucao) || 0;
-  const horas = hProj + hCad + hMont;
+  const referenciaNormalizada = typeof referencia === 'string' && referencia.trim() ? referencia.trim() : null;
+  const modeloMaquinaNorm = typeof modelo_maquina === 'string' && modelo_maquina.trim() ? modelo_maquina.trim() : null;
   const mp = parseFloat(mp_custo_transformacao) || 0;
-  const media_projeto_execucao = 60 * 1.4 * horas;
+  const media_projeto_execucao = 0;
   const valor_total = mp + media_projeto_execucao;
 
   const dataValida = data_criacao || new Date().toISOString().split('T')[0];
   const statusValido = status_atual || 'Projeto';
+  const dataConclusaoValida = (statusValido === 'Concluído' || statusValido === 'Liberado') ? dataValida : null;
 
   try {
     const [result] = await db.query(
       `INSERT INTO gabaritos (
-        referencia, nome, conjunto, ref_conjunto, ref_maquina, desc_maquina,
-        data_criacao, status_atual, tamanho, qtd, 
-        mp_custo_transformacao, horas, horas_projeto, horas_cadastro, horas_execucao,
+        referencia, nome, conjunto, ref_conjunto, modelo_maquina, codigo_contabil,
+        data_criacao, data_conclusao, status_atual, tamanho, qtd,
+        mp_custo_transformacao, horas_projeto, horas_cadastro, horas_montagem, horas_total,
         media_projeto_execucao, valor_total,
         miniatura_disp, miniatura_conj
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [referencia, nome, conjunto || '', ref_conjunto || '', ref_maquina || '', desc_maquina || '', dataValida, statusValido, tamanho || 'M', Number(qtd) || 1, mp, horas, hProj, hCad, hMont, media_projeto_execucao, valor_total, miniatura_disp || null, miniatura_conj || null]
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [referenciaNormalizada, nome, conjunto || '', ref_conjunto || '', modeloMaquinaNorm, codigo_contabil || null, dataValida, dataConclusaoValida, statusValido, tamanho || 'M', Number(qtd) || 1, mp, 0, 0, 0, 0, media_projeto_execucao, valor_total, miniatura_disp || null, miniatura_conj || null]
     );
 
     await db.query(
       'INSERT INTO gabarito_historico (gabarito_id, status, data_mudanca) VALUES (?, ?, ?)',
       [result.insertId, statusValido, dataValida]
     );
-
-    await recalcularCustosGabarito(result.insertId);
 
     res.status(201).json({ sucesso: true, id: result.insertId });
   } catch (erro) {
@@ -549,18 +645,9 @@ app.get('/api/indicadores/infraestrutura', async (req, res) => {
         END), 0) AS emExecucao,
         COALESCE(SUM(CASE WHEN p.status_atual = 'Concluído' THEN 1 ELSE 0 END), 0) AS concluidos,
         COALESCE(SUM(
-          COALESCE(p.custo_material, 0) +
-          COALESCE(
-            apontamentos.total_horas,
-            COALESCE(p.horas_projeto, 0) + COALESCE(p.horas_cadastro, 0) + COALESCE(p.horas_execucao, 0)
-          ) * 84
+          COALESCE(p.custo_material, 0) + COALESCE(p.horas_total, 0) * 84
         ), 0) AS valorImobilizado
       FROM projetos_melhoria p
-      LEFT JOIN (
-        SELECT projeto_melhoria_id, SUM(horas) AS total_horas
-        FROM projetos_melhoria_apontamentos_horas
-        GROUP BY projeto_melhoria_id
-      ) apontamentos ON apontamentos.projeto_melhoria_id = p.id
       ${whereClause}
     `, params);
 
@@ -578,18 +665,9 @@ app.get('/api/indicadores/infraestrutura', async (req, res) => {
       SELECT
         DATE_FORMAT(p.data_criacao, '%Y-%m') AS mesReferencia,
         COALESCE(SUM(
-          COALESCE(p.custo_material, 0) +
-          COALESCE(
-            apontamentos.total_horas,
-            COALESCE(p.horas_projeto, 0) + COALESCE(p.horas_cadastro, 0) + COALESCE(p.horas_execucao, 0)
-          ) * 84
+          COALESCE(p.custo_material, 0) + COALESCE(p.horas_total, 0) * 84
         ), 0) AS valor
       FROM projetos_melhoria p
-      LEFT JOIN (
-        SELECT projeto_melhoria_id, SUM(horas) AS total_horas
-        FROM projetos_melhoria_apontamentos_horas
-        GROUP BY projeto_melhoria_id
-      ) apontamentos ON apontamentos.projeto_melhoria_id = p.id
       WHERE p.data_criacao >= ? AND p.data_criacao < ?
       GROUP BY DATE_FORMAT(p.data_criacao, '%Y-%m')
       ORDER BY mesReferencia
@@ -601,17 +679,8 @@ app.get('/api/indicadores/infraestrutura', async (req, res) => {
         p.referencia,
         p.titulo,
         p.status_atual AS status,
-        COALESCE(p.custo_material, 0) +
-          COALESCE(
-            apontamentos.total_horas,
-            COALESCE(p.horas_projeto, 0) + COALESCE(p.horas_cadastro, 0) + COALESCE(p.horas_execucao, 0)
-          ) * 84 AS valorImobilizado
+        COALESCE(p.custo_material, 0) + COALESCE(p.horas_total, 0) * 84 AS valorImobilizado
       FROM projetos_melhoria p
-      LEFT JOIN (
-        SELECT projeto_melhoria_id, SUM(horas) AS total_horas
-        FROM projetos_melhoria_apontamentos_horas
-        GROUP BY projeto_melhoria_id
-      ) apontamentos ON apontamentos.projeto_melhoria_id = p.id
       ${whereClause}
       ORDER BY valorImobilizado DESC, p.data_criacao DESC
       LIMIT 5
@@ -693,8 +762,8 @@ app.put('/api/gabaritos/:id/status', async (req, res) => {
 app.put('/api/gabaritos/:id', async (req, res) => {
   const { id } = req.params;
   const {
-    referencia, nome, conjunto, ref_conjunto, ref_maquina, desc_maquina,
-    tamanho, qtd, mp_custo_transformacao,
+    referencia, nome, conjunto, ref_conjunto, modelo_maquina,
+    codigo_contabil, tamanho, qtd, mp_custo_transformacao,
     miniatura_disp, miniatura_conj
   } = req.body;
 
@@ -714,16 +783,14 @@ app.put('/api/gabaritos/:id', async (req, res) => {
       }
     }
 
-    // As horas NÃO são mais editadas aqui: são apuradas pelos apontamentos (Projeto + Cadastro + Montagem).
-    // O total e os custos de execução são sempre recompostos a partir das etapas.
     await db.query(
       `UPDATE gabaritos SET 
-        referencia = COALESCE(?, referencia), 
+        referencia = CASE WHEN ? = 1 THEN NULLIF(TRIM(?), '') ELSE referencia END,
         nome = COALESCE(?, nome), 
         conjunto = COALESCE(?, conjunto), 
         ref_conjunto = COALESCE(?, ref_conjunto), 
-        ref_maquina = COALESCE(?, ref_maquina), 
-        desc_maquina = COALESCE(?, desc_maquina),
+        modelo_maquina = CASE WHEN ? = 1 THEN NULLIF(TRIM(?), '') ELSE modelo_maquina END,
+        codigo_contabil = CASE WHEN ? = 1 THEN ? ELSE codigo_contabil END,
         tamanho = COALESCE(?, tamanho), 
         qtd = COALESCE(?, qtd), 
         mp_custo_transformacao = COALESCE(?, mp_custo_transformacao), 
@@ -731,12 +798,15 @@ app.put('/api/gabaritos/:id', async (req, res) => {
         miniatura_conj = COALESCE(?, miniatura_conj)
        WHERE id = ?`,
       [
+        referencia !== undefined ? 1 : 0,
         referencia !== undefined ? referencia : null,
         nome !== undefined ? nome : null,
         conjunto !== undefined ? conjunto : null,
         ref_conjunto !== undefined ? ref_conjunto : null,
-        ref_maquina !== undefined ? ref_maquina : null,
-        desc_maquina !== undefined ? desc_maquina : null,
+        modelo_maquina !== undefined ? 1 : 0,
+        modelo_maquina !== undefined ? modelo_maquina : null,
+        codigo_contabil !== undefined ? 1 : 0,
+        codigo_contabil !== undefined ? codigo_contabil : null,
         tamanho !== undefined ? tamanho : null,
         qtd !== undefined ? qtd : null,
         mp_custo_transformacao !== undefined ? (parseFloat(mp_custo_transformacao) || 0) : null,
@@ -747,15 +817,12 @@ app.put('/api/gabaritos/:id', async (req, res) => {
     );
     await db.query(
       `UPDATE gabaritos SET
-        horas = COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_execucao, 0),
-        media_projeto_execucao = horas * 60 * 1.4,
-        valor_total = COALESCE(mp_custo_transformacao, 0) + media_projeto_execucao
+        horas_total = COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_montagem, 0),
+        media_projeto_execucao = (COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_montagem, 0)) * 60 * 1.4,
+        valor_total = COALESCE(mp_custo_transformacao, 0) + ((COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_montagem, 0)) * 60 * 1.4)
        WHERE id = ?`,
       [id]
     );
-
-    await recalcularCustosGabarito(id);
-    await atualizarDatasGabarito(id);
 
     res.json({ sucesso: true });
   } catch (erro) {
@@ -812,136 +879,52 @@ app.put('/api/gabaritos/:id/imagem/:tipo', async (req, res) => {
 });
 
 // =========================================================
-// ROTA 6.1: APONTAR HORAS (PROJETO, CADASTRO, EXECUÇÃO)
+// ROTA 6.1: APONTAR / AJUSTAR HORAS DIRETAMENTE EM GABARITOS
 // =========================================================
-app.post('/api/gabaritos/:id/apontamentos', async (req, res) => {
+const atualizarHorasGabaritoHandler = async (req, res) => {
   const { id } = req.params;
-  const { categoria, data_apontamento, horas, observacao, hora_inicio, hora_fim } = req.body;
+  const connection = await db.getConnection();
   try {
-    const dataApt = data_apontamento || new Date().toISOString().split('T')[0];
-    const h = parseFloat(horas) || 0;
-
-    await db.query('INSERT INTO gabarito_apontamentos_horas (gabarito_id, categoria, data_apontamento, hora_inicio, hora_fim, horas, observacao) VALUES (?, ?, ?, ?, ?, ?, ?)', [id, categoria, dataApt, hora_inicio || null, hora_fim || null, h, observacao || '']);
-
-    let column = '';
-    if (categoria === 'Projeto') column = 'horas_projeto';
-    if (categoria === 'Cadastro') column = 'horas_cadastro';
-    if (categoria === 'Execução' || categoria === 'Execucao') column = 'horas_execucao';
-
-    if (column) {
-      await db.query(`UPDATE gabaritos SET ${column} = ${column} + ? WHERE id = ?`, [h, id]);
+    await connection.beginTransaction();
+    const resultado = await atualizarHorasDiretas('gabarito', id, req.body || {}, connection);
+    if (!resultado) {
+      await connection.rollback();
+      return res.status(404).json({ erro: 'Gabarito não encontrado.' });
     }
-
-    // Atualiza a coluna horas total
-    await db.query(`UPDATE gabaritos SET horas = horas_projeto + horas_cadastro + horas_execucao WHERE id = ?`, [id]);
-
-    const [gabRows] = await db.query('SELECT horas, mp_custo_transformacao FROM gabaritos WHERE id = ?', [id]);
-    const hTotal = parseFloat(gabRows[0].horas) || 0;
-    const mp = parseFloat(gabRows[0].mp_custo_transformacao) || 0;
-    const media_projeto_execucao = 60 * 1.4 * hTotal;
-    const valor_total = mp + media_projeto_execucao;
-
-    await db.query('UPDATE gabaritos SET media_projeto_execucao = ?, valor_total = ? WHERE id = ?', [media_projeto_execucao, valor_total, id]);
-    await recalcularCustosGabarito(id);
-
-    res.json({ sucesso: true });
+    await connection.commit();
+    res.json({ sucesso: true, ...resultado });
   } catch (erro) {
-    console.error(erro);
-    res.status(500).json({ erro: "Erro ao salvar apontamento." });
+    await connection.rollback();
+    console.error('Erro ao atualizar horas do gabarito:', erro);
+    const status = /inválid|obrigatóri|negativo|diferente de zero/i.test(erro.message || '') ? 400 : 500;
+    res.status(status).json({ erro: erro.message || 'Erro ao salvar horas do gabarito.' });
+  } finally {
+    connection.release();
   }
-});
+};
 
-app.put('/api/gabaritos/:id/apontamentos/:apontamentoId', async (req, res) => {
-  const { id, apontamentoId } = req.params;
-  const { hora_inicio, hora_fim, horas, observacao } = req.body;
-  try {
-    const [apRow] = await db.query('SELECT categoria, horas FROM gabarito_apontamentos_horas WHERE id = ?', [apontamentoId]);
-    if (apRow.length > 0) {
-      const { categoria } = apRow[0];
-      const oldHoras = parseFloat(apRow[0].horas) || 0;
-      const newHoras = parseFloat(horas) || 0;
-      const diff = newHoras - oldHoras;
+app.put('/api/gabaritos/:id/horas', atualizarHorasGabaritoHandler);
+app.post('/api/gabaritos/:id/horas', atualizarHorasGabaritoHandler);
+app.post('/api/gabaritos/:id/apontamentos', atualizarHorasGabaritoHandler);
+app.put('/api/gabaritos/:id/apontamentos', atualizarHorasGabaritoHandler);
 
-      await db.query('UPDATE gabarito_apontamentos_horas SET hora_inicio=?, hora_fim=?, horas=?, observacao=? WHERE id = ?', [hora_inicio || null, hora_fim || null, newHoras, observacao || '', apontamentoId]);
-
-      let column = '';
-      if (categoria === 'Projeto') column = 'horas_projeto';
-      if (categoria === 'Cadastro') column = 'horas_cadastro';
-      if (categoria === 'Execução' || categoria === 'Execucao') column = 'horas_execucao';
-
-      if (column) {
-        await db.query(`UPDATE gabaritos SET ${column} = ${column} + ? WHERE id = ?`, [diff, id]);
-        await db.query(`UPDATE gabaritos SET horas = horas_projeto + horas_cadastro + horas_execucao WHERE id = ?`, [id]);
-
-        const [gabRows] = await db.query('SELECT horas, mp_custo_transformacao FROM gabaritos WHERE id = ?', [id]);
-        const hTotal = parseFloat(gabRows[0].horas) || 0;
-        const mp = parseFloat(gabRows[0].mp_custo_transformacao) || 0;
-        const media_projeto_execucao = 60 * 1.4 * hTotal;
-        const valor_total = mp + media_projeto_execucao;
-
-        await db.query('UPDATE gabaritos SET media_projeto_execucao = ?, valor_total = ? WHERE id = ?', [media_projeto_execucao, valor_total, id]);
-        await recalcularCustosGabarito(id);
-        await atualizarDatasGabarito(id);
-      }
-    }
-    res.json({ sucesso: true });
-  } catch (erro) {
-    console.error(erro);
-    res.status(500).json({ erro: "Erro ao editar apontamento." });
-  }
-});
-
-app.delete('/api/gabaritos/:id/apontamentos/:apontamentoId', async (req, res) => {
-  const { id, apontamentoId } = req.params;
-  try {
-    const [apRow] = await db.query('SELECT categoria, horas FROM gabarito_apontamentos_horas WHERE id = ?', [apontamentoId]);
-    if (apRow.length > 0) {
-      const { categoria, horas } = apRow[0];
-      const h = parseFloat(horas) || 0;
-      await db.query('DELETE FROM gabarito_apontamentos_horas WHERE id = ?', [apontamentoId]);
-
-      let column = '';
-      if (categoria === 'Projeto') column = 'horas_projeto';
-      if (categoria === 'Cadastro') column = 'horas_cadastro';
-      if (categoria === 'Execução' || categoria === 'Execucao') column = 'horas_execucao';
-
-      if (column) {
-        await db.query(`UPDATE gabaritos SET ${column} = ${column} - ? WHERE id = ?`, [h, id]);
-        await db.query(`UPDATE gabaritos SET horas = horas_projeto + horas_cadastro + horas_execucao WHERE id = ?`, [id]);
-
-        const [gabRows] = await db.query('SELECT horas, mp_custo_transformacao FROM gabaritos WHERE id = ?', [id]);
-        const hTotal = parseFloat(gabRows[0].horas) || 0;
-        const mp = parseFloat(gabRows[0].mp_custo_transformacao) || 0;
-        const media_projeto_execucao = 60 * 1.4 * hTotal;
-        const valor_total = mp + media_projeto_execucao;
-
-        await db.query('UPDATE gabaritos SET media_projeto_execucao = ?, valor_total = ? WHERE id = ?', [media_projeto_execucao, valor_total, id]);
-        await recalcularCustosGabarito(id);
-        await atualizarDatasGabarito(id);
-      }
-    }
-    res.json({ sucesso: true });
-  } catch (erro) {
-    console.error(erro);
-    res.status(500).json({ erro: "Erro ao deletar apontamento." });
-  }
-});
-
-app.get('/api/gabaritos/:id/apontamentos', async (req, res) => {
+app.get('/api/gabaritos/:id/horas', async (req, res) => {
   const { id } = req.params;
-  const { categoria } = req.query;
   try {
-    let query = 'SELECT * FROM gabarito_apontamentos_horas WHERE gabarito_id = ?';
-    let params = [id];
-    if (categoria) {
-      query += ' AND categoria = ?';
-      params.push(categoria);
+    const [rows] = await db.query(
+      `SELECT id, horas_projeto, horas_cadastro, horas_montagem, horas_total,
+              mp_custo_transformacao, media_projeto_execucao, valor_total
+         FROM gabaritos
+        WHERE id = ?`,
+      [id]
+    );
+    if (!rows.length) {
+      return res.status(404).json({ erro: 'Gabarito não encontrado.' });
     }
-    query += ' ORDER BY data_apontamento DESC, id DESC';
-    const [rows] = await db.query(query, params);
-    res.json(rows);
+    res.json(rows[0]);
   } catch (erro) {
-    res.status(500).json({ erro: "Erro ao buscar apontamentos." });
+    console.error('Erro ao buscar horas do gabarito:', erro);
+    res.status(500).json({ erro: 'Erro ao buscar horas do gabarito.' });
   }
 });
 
@@ -950,34 +933,66 @@ app.get('/api/gabaritos/:id/apontamentos', async (req, res) => {
 // =========================================================
 app.put('/api/gabaritos/:id/alteracao', async (req, res) => {
   const { id } = req.params;
-  const { motivo, horas, mp_custo_transformacao, tipo_classificacao } = req.body;
+  const {
+    motivo,
+    horas,
+    horas_projeto,
+    horas_cadastro,
+    horas_montagem,
+    mp_custo_transformacao,
+    tipo_classificacao,
+  } = req.body;
   const dataMudanca = new Date().toISOString().split('T')[0];
 
+  const somaCategorias =
+    (parseFloat(horas_projeto) || 0) +
+    (parseFloat(horas_cadastro) || 0) +
+    (parseFloat(horas_montagem) || 0);
+
+  const totalHoras = Math.max(
+    0,
+    arredondar2(
+      horas !== undefined && horas !== null && horas !== ''
+        ? (parseFloat(horas) || 0)
+        : somaCategorias
+    )
+  );
+  const mp = Math.max(0, arredondar2(parseFloat(mp_custo_transformacao) || 0));
+  const custo_total_alteracao = arredondar2(mp + (CUSTO_HORA_PADRAO * totalHoras));
+  let connection;
+
   try {
+    connection = await db.getConnection();
+    await connection.beginTransaction();
     const isManutencao = tipo_classificacao === 'Manutenção';
     let stringRevisao;
     if (isManutencao) {
-      const [qtdMnt] = await db.query('SELECT COUNT(*) as total FROM gabarito_alteracoes WHERE gabarito_id = ? AND tipo_classificacao = ?', [id, 'Manutenção']);
+      const [qtdMnt] = await connection.query('SELECT COUNT(*) as total FROM gabarito_alteracoes WHERE gabarito_id = ? AND tipo_classificacao = ?', [id, 'Manutenção']);
       stringRevisao = `Mnt ${String(qtdMnt[0].total + 1).padStart(2, '0')}`;
     } else {
-      const [qtdRev] = await db.query('SELECT COUNT(*) as total FROM gabarito_alteracoes WHERE gabarito_id = ? AND (tipo_classificacao = ? OR tipo_classificacao IS NULL)', [id, 'Melhoria']);
+      const [qtdRev] = await connection.query('SELECT COUNT(*) as total FROM gabarito_alteracoes WHERE gabarito_id = ? AND (tipo_classificacao = ? OR tipo_classificacao IS NULL)', [id, 'Melhoria']);
       stringRevisao = `Rev ${String(qtdRev[0].total + 1).padStart(2, '0')}`;
     }
 
-    const h = parseFloat(horas) || 0;
-    const mp = parseFloat(mp_custo_transformacao) || 0;
-    const custo_total_alteracao = mp + (60 * 1.4 * h);
-
-    await db.query(
+    const [result] = await connection.query(
       'INSERT INTO gabarito_alteracoes (gabarito_id, revisao, motivo, data_solicitacao, status, horas, mp_custo_transformacao, custo_total_alteracao, tipo_classificacao) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [id, stringRevisao, motivo, dataMudanca, 'Projeto', h, mp, custo_total_alteracao, tipo_classificacao || 'Melhoria']
+      [id, stringRevisao, motivo || '', dataMudanca, isManutencao ? 'Iniciado' : 'Projeto', totalHoras, mp, custo_total_alteracao, tipo_classificacao || 'Melhoria']
     );
 
-    await recalcularCustosGabarito(id);
-
-    res.json({ sucesso: true });
+    await connection.commit();
+    res.json({ sucesso: true, id: result.insertId, revisao: stringRevisao, horas: totalHoras, custo_total_alteracao });
   } catch (erro) {
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (rollbackErro) {
+        console.error('Erro ao desfazer solicitação de alteração:', rollbackErro);
+      }
+    }
+    console.error('Erro ao solicitar alteração:', erro);
     res.status(500).json({ erro: "Erro ao solicitar alteração." });
+  } finally {
+    if (connection) connection.release();
   }
 });
 
@@ -1041,25 +1056,38 @@ app.put('/api/gabaritos/:id/status-alteracao', async (req, res) => {
 });
 
 // =========================================================
-// ROTA 9: EDITAR DESCRIÇÃO DA ALTERAÇÃO
+// ROTA 9: EDITAR DESCRIÇÃO E HORAS DA ALTERAÇÃO
 // =========================================================
 app.put('/api/gabaritos/:id/alteracao-edit', async (req, res) => {
   const { id } = req.params;
-  const { revisao, motivo, horas, mp_custo_transformacao, tipo_classificacao } = req.body;
+  const { revisao, motivo, horas, mp_custo_transformacao, tipo_classificacao, modo } = req.body;
 
   try {
-    const h = parseFloat(horas) || 0;
-    const mp = parseFloat(mp_custo_transformacao) || 0;
-    const custo_total_alteracao = mp + (60 * 1.4 * h);
+    const [rows] = await db.query(
+      'SELECT id, motivo, horas, mp_custo_transformacao, tipo_classificacao FROM gabarito_alteracoes WHERE gabarito_id = ? AND revisao = ? LIMIT 1',
+      [id, revisao]
+    );
+    if (!rows.length) {
+      return res.status(404).json({ erro: 'Alteração não encontrada.' });
+    }
+    const atual = rows[0];
+    const horasInformadas = parseFloat(horas) || 0;
+    const h = modo === 'somar'
+      ? Math.max(0, arredondar2((parseFloat(atual.horas) || 0) + horasInformadas))
+      : Math.max(0, arredondar2(horas !== undefined ? horasInformadas : (parseFloat(atual.horas) || 0)));
+    const mp = mp_custo_transformacao !== undefined
+      ? Math.max(0, arredondar2(parseFloat(mp_custo_transformacao) || 0))
+      : arredondar2(parseFloat(atual.mp_custo_transformacao) || 0);
+    const custo_total_alteracao = arredondar2(mp + (CUSTO_HORA_PADRAO * h));
+    const motivoFinal = motivo !== undefined ? motivo : atual.motivo;
+    const tipoFinal = tipo_classificacao || atual.tipo_classificacao || 'Melhoria';
 
     await db.query(
-      'UPDATE gabarito_alteracoes SET motivo = ?, horas = ?, mp_custo_transformacao = ?, custo_total_alteracao = ?, tipo_classificacao = ? WHERE gabarito_id = ? AND revisao = ?',
-      [motivo, h, mp, custo_total_alteracao, tipo_classificacao || 'Melhoria', id, revisao]
+      'UPDATE gabarito_alteracoes SET motivo = ?, horas = ?, mp_custo_transformacao = ?, custo_total_alteracao = ?, tipo_classificacao = ? WHERE id = ?',
+      [motivoFinal, h, mp, custo_total_alteracao, tipoFinal, atual.id]
     );
 
-    await recalcularCustosGabarito(id);
-
-    res.json({ sucesso: true });
+    res.json({ sucesso: true, horas: h, mp_custo_transformacao: mp, custo_total_alteracao });
   } catch (erro) {
     console.error("Erro ao editar alteração:", erro);
     res.status(500).json({ erro: "Erro ao atualizar dados no banco." });
@@ -1138,9 +1166,9 @@ app.get('/api/kanban', async (req, res) => {
     const [tasks] = await db.query('SELECT * FROM kanban_tasks');
     const formattedTasks = tasks.map(t => {
       const isRotina = Boolean(t.is_rotina) || t.columnId === 'rotinas';
-      const dueStr = t.dueDate ? new Date(t.dueDate).toISOString().split('T')[0] : '';
+      const dueStr = formatarDataISO(t.dueDate);
       const proxStr = t.proxima_execucao
-        ? new Date(t.proxima_execucao).toISOString().split('T')[0]
+        ? formatarDataISO(t.proxima_execucao)
         : (isRotina ? dueStr : '');
       return {
         ...t,
@@ -1152,7 +1180,7 @@ app.get('/api/kanban', async (req, res) => {
         subtasks: typeof t.subtasks === 'string' ? JSON.parse(t.subtasks) : (t.subtasks || []),
         comments: typeof t.comments === 'string' ? JSON.parse(t.comments) : (t.comments || []),
         attachments: typeof t.attachments === 'string' ? JSON.parse(t.attachments) : (t.attachments || []),
-        startDate: t.startDate ? new Date(t.startDate).toISOString().split('T')[0] : '',
+        startDate: formatarDataISO(t.startDate),
         dueDate: proxStr && isRotina ? proxStr : dueStr
       };
     });
@@ -1312,6 +1340,156 @@ app.delete('/api/kanban/:id', async (req, res) => {
   }
 });
 
+// 4.1 Editar ou Excluir comentário do Kanban (exclusivo para o próprio autor)
+const resolverTarefaDoComentario = async (commentId, taskIdHint) => {
+  if (taskIdHint) {
+    const [rows] = await db.query('SELECT id, comments FROM kanban_tasks WHERE id = ? LIMIT 1', [taskIdHint]);
+    if (rows.length > 0) {
+      const parsed = typeof rows[0].comments === 'string' ? JSON.parse(rows[0].comments || '[]') : (rows[0].comments || []);
+      const idx = Array.isArray(parsed) ? parsed.findIndex(c => String(c?.id) === String(commentId)) : -1;
+      if (idx !== -1) {
+        return { taskId: rows[0].id, comments: parsed, index: idx };
+      }
+    }
+  }
+
+  const [allTasks] = await db.query('SELECT id, comments FROM kanban_tasks');
+  for (const row of allTasks) {
+    const parsed = typeof row.comments === 'string' ? JSON.parse(row.comments || '[]') : (row.comments || []);
+    const idx = Array.isArray(parsed) ? parsed.findIndex(c => String(c?.id) === String(commentId)) : -1;
+    if (idx !== -1) {
+      return { taskId: row.id, comments: parsed, index: idx };
+    }
+  }
+  return null;
+};
+
+const validarAutoriaComentario = async (req, targetComment) => {
+  if (!targetComment || targetComment.isSystem) {
+    return { ok: false, status: 403, error: 'Registros de auditoria não podem ser alterados ou excluídos.' };
+  }
+
+  const rawUserId = req.headers['x-user-id'] ?? req.body?.usuario_id ?? req.query?.usuario_id;
+  if (rawUserId === undefined || rawUserId === null || String(rawUserId).trim() === '') {
+    return { ok: false, status: 401, error: 'Usuário não autenticado.' };
+  }
+
+  const [userRows] = await db.query('SELECT id, name, initials FROM users WHERE id = ? LIMIT 1', [rawUserId]);
+  if (!userRows || userRows.length === 0) {
+    return { ok: false, status: 403, error: 'Acesso negado: usuário não autorizado.' };
+  }
+
+  const authUser = userRows[0];
+  const hasExplicitOwnerId =
+    targetComment.userId !== undefined &&
+    targetComment.userId !== null &&
+    String(targetComment.userId).trim() !== '';
+
+  let isAuthor = false;
+  if (hasExplicitOwnerId) {
+    isAuthor = String(targetComment.userId) === String(authUser.id);
+  } else {
+    const commentAuthorNorm = String(targetComment.user || '').trim().toLowerCase();
+    const dbNameNorm = String(authUser.name || '').trim().toLowerCase();
+    const dbInitialsNorm = String(authUser.initials || '').trim().toLowerCase();
+    isAuthor =
+      Boolean(commentAuthorNorm) &&
+      (commentAuthorNorm === dbNameNorm || commentAuthorNorm === dbInitialsNorm);
+  }
+
+  if (!isAuthor) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Acesso negado: você só pode editar ou excluir comentários enviados por você.',
+    };
+  }
+
+  return { ok: true, authUser };
+};
+
+const editarComentarioHandler = async (req, res) => {
+  const { id } = req.params;
+  const { text, taskId } = req.body || {};
+
+  if (!text || !String(text).trim()) {
+    return res.status(400).json({ error: 'O texto do comentário não pode ficar vazio.' });
+  }
+
+  try {
+    const found = await resolverTarefaDoComentario(id, taskId);
+    if (!found) {
+      return res.status(404).json({ error: 'Comentário não encontrado.' });
+    }
+
+    const targetComment = found.comments[found.index];
+    const perm = await validarAutoriaComentario(req, targetComment);
+    if (!perm.ok) {
+      return res.status(perm.status).json({ error: perm.error });
+    }
+
+    const trimmedText = String(text).trim();
+    const wasChanged = trimmedText !== String(targetComment.text || '').trim();
+    const updatedComment = {
+      ...targetComment,
+      userId: String(perm.authUser.id),
+      text: trimmedText,
+      edited: Boolean(targetComment.edited || wasChanged),
+    };
+
+    const updatedComments = [...found.comments];
+    updatedComments[found.index] = updatedComment;
+
+    await db.query('UPDATE kanban_tasks SET comments = ? WHERE id = ?', [
+      JSON.stringify(updatedComments),
+      found.taskId,
+    ]);
+
+    return res.json({ sucesso: true, comment: updatedComment, comments: updatedComments });
+  } catch (error) {
+    console.error('Erro PUT comentário Kanban:', error);
+    return res.status(500).json({ error: 'Erro interno ao editar comentário.' });
+  }
+};
+
+const excluirComentarioHandler = async (req, res) => {
+  const { id } = req.params;
+  const taskId = req.body?.taskId ?? req.query?.taskId;
+
+  try {
+    const found = await resolverTarefaDoComentario(id, taskId);
+    if (!found) {
+      return res.status(404).json({ error: 'Comentário não encontrado.' });
+    }
+
+    const targetComment = found.comments[found.index];
+    const perm = await validarAutoriaComentario(req, targetComment);
+    if (!perm.ok) {
+      return res.status(perm.status).json({ error: perm.error });
+    }
+
+    const updatedComments = found.comments.filter(c => String(c?.id) !== String(id));
+
+    await db.query('UPDATE kanban_tasks SET comments = ? WHERE id = ?', [
+      JSON.stringify(updatedComments),
+      found.taskId,
+    ]);
+
+    return res.json({ sucesso: true, comments: updatedComments });
+  } catch (error) {
+    console.error('Erro DELETE comentário Kanban:', error);
+    return res.status(500).json({ error: 'Erro interno ao excluir comentário.' });
+  }
+};
+
+app.put('/api/kanban/comentarios/:id', editarComentarioHandler);
+app.put('/api/comentarios/:id', editarComentarioHandler);
+app.put('/comentarios/:id', editarComentarioHandler);
+
+app.delete('/api/kanban/comentarios/:id', excluirComentarioHandler);
+app.delete('/api/comentarios/:id', excluirComentarioHandler);
+app.delete('/comentarios/:id', excluirComentarioHandler);
+
 // 5. Endpoint de Check-in de Execução de Tarefa de Rotina
 const executarCheckinRotinaHandler = async (req, res) => {
   const { id } = req.params;
@@ -1449,8 +1627,8 @@ const buscarMetricasRotinasHandler = async (req, res) => {
       priority: l.priority || 'Média',
       usuario_id: l.usuario_id ? String(l.usuario_id) : null,
       usuario_nome: l.usuario_nome || 'Engenharia',
-      data_prevista: l.data_prevista ? new Date(l.data_prevista).toISOString().split('T')[0] : '',
-      data_execucao: l.data_execucao ? new Date(l.data_execucao).toISOString() : '',
+      data_prevista: formatarDataISO(l.data_prevista),
+      data_execucao: formatarDataHoraISO(l.data_execucao),
       no_prazo: Boolean(l.no_prazo),
       observacao: l.observacao || null
     }));
@@ -1640,15 +1818,6 @@ app.put('/api/users/:id', async (req, res) => {
     const existingUser = rows[0];
     const targetUserId = existingUser.id;
 
-    // Garante que a coluna initials suporte até 10 caracteres (ex: 3 letras 'GAB') e colunas extras existam
-    try {
-      await db.query("ALTER TABLE users MODIFY COLUMN initials VARCHAR(10) NOT NULL");
-      await ensureColumn('users', 'role', "VARCHAR(100) NULL DEFAULT 'Engenharia'");
-      await ensureColumn('users', 'avatarColor', 'VARCHAR(150) NULL');
-    } catch (schemaErr) {
-      // ignora caso já esteja configurado
-    }
-
     // Verifica duplicidade de iniciais com outro usuário
     const [dupRows] = await db.query('SELECT id FROM users WHERE initials = ? AND id != ? LIMIT 1', [cleanInitials, targetUserId]);
     if (dupRows.length > 0) {
@@ -1676,22 +1845,12 @@ app.put('/api/users/:id', async (req, res) => {
       deleteUploadedFile(existingUser.avatarUrl);
     }
 
-    try {
-      await db.query(
-        `UPDATE users
-            SET name = ?, initials = ?, avatarUrl = ?, password_hash = ?, role = ?, avatarColor = ?
-          WHERE id = ?`,
-        [cleanName, cleanInitials, cleanAvatarUrl, nextPasswordHash, cleanRole, cleanAvatarColor, targetUserId]
-      );
-    } catch (colErr) {
-      // Fallback caso as colunas role/avatarColor ainda não existam na tabela
-      await db.query(
-        `UPDATE users
-            SET name = ?, initials = ?, avatarUrl = ?, password_hash = ?
-          WHERE id = ?`,
-        [cleanName, cleanInitials, cleanAvatarUrl, nextPasswordHash, targetUserId]
-      );
-    }
+    await db.query(
+      `UPDATE users
+          SET name = ?, initials = ?, avatarUrl = ?, password_hash = ?, role = ?, avatarColor = ?
+        WHERE id = ?`,
+      [cleanName, cleanInitials, cleanAvatarUrl, nextPasswordHash, cleanRole, cleanAvatarColor, targetUserId]
+    );
 
     // Sincroniza os dados do usuário nos cards do Kanban onde ele é responsável
     try {
@@ -1758,7 +1917,17 @@ app.post('/api/compras', async (req, res) => {
 app.get('/api/compras', async (req, res) => {
   try {
     const [rows] = await db.query('SELECT * FROM controle_compras ORDER BY id DESC');
-    res.json(rows);
+    const formatted = rows.map(row => ({
+      ...row,
+      data_solicitacao: formatarDataISO(row.data_solicitacao) || null,
+      data_envio_aprovacao: formatarDataISO(row.data_envio_aprovacao) || null,
+      data_aprovacao: formatarDataISO(row.data_aprovacao) || null,
+      data_oc_recebida: formatarDataISO(row.data_oc_recebida) || null,
+      data_conclusao: formatarDataISO(row.data_conclusao) || null,
+      created_at: formatarDataHoraISO(row.created_at) || null,
+      updated_at: formatarDataHoraISO(row.updated_at) || null,
+    }));
+    res.json(formatted);
   } catch (error) {
     console.error("Erro GET /api/compras:", error);
     res.status(500).json({ error: "Erro ao buscar solicitações." });
@@ -1768,15 +1937,24 @@ app.get('/api/compras', async (req, res) => {
 // UPDATE Compra
 app.put('/api/compras/:id', async (req, res) => {
   const { id } = req.params;
-  const { data_solicitacao, oc_enviada, descricao, setor_destino, data_envio_aprovacao, data_aprovacao, oc_recebida, data_oc_recebida, status } = req.body;
+  const { data_solicitacao, oc_enviada, descricao, setor_destino, data_envio_aprovacao, data_aprovacao, data_oc_recebida, status } = req.body;
   try {
     await db.query(
       `UPDATE controle_compras 
-       SET data_solicitacao=?, oc_enviada=?, descricao=?, setor_destino=?, data_envio_aprovacao=?, data_aprovacao=?, oc_recebida=?, data_oc_recebida=?, status=? 
+       SET data_solicitacao=?, oc_enviada=?, descricao=?, setor_destino=?, data_envio_aprovacao=?, data_aprovacao=?, data_oc_recebida=?, status=?
        WHERE id=?`,
-      [data_solicitacao, oc_enviada, descricao, setor_destino, data_envio_aprovacao, data_aprovacao, oc_recebida, data_oc_recebida, status, id]
+      [data_solicitacao, oc_enviada, descricao, setor_destino, data_envio_aprovacao, data_aprovacao, data_oc_recebida, status, id]
     );
-    await db.query('UPDATE controle_compras SET data_conclusao = CASE WHEN status = ? THEN COALESCE(data_conclusao, data_oc_recebida, data_aprovacao, data_solicitacao, CURDATE()) ELSE NULL END WHERE id = ?', ['Concluída', id]);
+    await db.query(
+      `UPDATE controle_compras
+          SET data_conclusao = CASE
+            WHEN status IN ('Concluída', 'Concluído', 'Entregue', 'Finalizada', 'Finalizado')
+              THEN COALESCE(data_conclusao, data_oc_recebida, CURDATE())
+            ELSE NULL
+          END
+        WHERE id = ?`,
+      [id]
+    );
     res.json({ message: "Solicitação atualizada com sucesso." });
   } catch (error) {
     console.error("Erro PUT /api/compras/:id:", error);
@@ -1819,7 +1997,14 @@ app.post('/api/ops', async (req, res) => {
 app.get('/api/ops', async (req, res) => {
   try {
     const [rows] = await db.query('SELECT * FROM ops_solicitadas ORDER BY id DESC');
-    res.json(rows);
+    const formatted = rows.map(row => ({
+      ...row,
+      data_solicitacao: formatarDataISO(row.data_solicitacao) || null,
+      data_conclusao: formatarDataISO(row.data_conclusao) || null,
+      created_at: formatarDataHoraISO(row.created_at) || null,
+      updated_at: formatarDataHoraISO(row.updated_at) || null,
+    }));
+    res.json(formatted);
   } catch (error) {
     console.error("Erro GET /api/ops:", error);
     res.status(500).json({ error: "Erro ao buscar OPs." });
@@ -1835,7 +2020,16 @@ app.put('/api/ops/:id', async (req, res) => {
       `UPDATE ops_solicitadas SET lote=?, descricao=?, referencia=?, data_solicitacao=?, status=? WHERE id=?`,
       [lote, descricao, referencia, data_solicitacao, status, id]
     );
-    await db.query('UPDATE ops_solicitadas SET data_conclusao = CASE WHEN status = ? THEN COALESCE(data_conclusao, data_solicitacao, CURDATE()) ELSE NULL END WHERE id = ?', ['Finalizado', id]);
+    await db.query(
+      `UPDATE ops_solicitadas
+          SET data_conclusao = CASE
+            WHEN status IN ('Finalizado', 'Finalizada', 'Concluído', 'Concluída')
+              THEN COALESCE(data_conclusao, CURDATE())
+            ELSE NULL
+          END
+        WHERE id = ?`,
+      [id]
+    );
     res.json({ message: "OP atualizada com sucesso." });
   } catch (error) {
     console.error("Erro PUT /api/ops/:id:", error);
@@ -1859,20 +2053,42 @@ app.delete('/api/ops/:id', async (req, res) => {
 // ROTAS PATCH (EDICAO INLINE)
 // =========================================================
 
+const COLUNAS_COMPRAS_PERMITIDAS = new Set([
+  'data_solicitacao',
+  'oc_enviada',
+  'descricao',
+  'setor_destino',
+  'data_envio_aprovacao',
+  'data_aprovacao',
+  'data_oc_recebida',
+  'status',
+  'data_conclusao',
+]);
+
+const COLUNAS_OPS_PERMITIDAS = new Set([
+  'lote',
+  'descricao',
+  'referencia',
+  'data_solicitacao',
+  'status',
+  'data_conclusao',
+]);
+
 app.patch('/api/compras/:id', async (req, res) => {
   const { id } = req.params;
-  const updates = req.body;
+  const updates = req.body || {};
+  const entries = Object.entries(updates).filter(([k]) => COLUNAS_COMPRAS_PERMITIDAS.has(k));
 
-  if (Object.keys(updates).length === 0) return res.json({ message: "Nada a atualizar." });
+  if (entries.length === 0) return res.json({ message: "Nada a atualizar." });
 
-  const setClause = Object.keys(updates).map(k => `${k}=?`).join(', ');
-  const values = Object.values(updates);
+  const setClause = entries.map(([k]) => `\`${k}\`=?`).join(', ');
+  const values = entries.map(([, v]) => v);
   values.push(id);
 
   try {
     await db.query(`UPDATE controle_compras SET ${setClause} WHERE id=?`, values);
     if ('status' in updates) {
-      await db.query('UPDATE controle_compras SET data_conclusao = CASE WHEN status = ? THEN COALESCE(data_conclusao, data_oc_recebida, data_aprovacao, data_solicitacao, CURDATE()) ELSE NULL END WHERE id = ?', ['Concluída', id]);
+      await db.query('UPDATE controle_compras SET data_conclusao = CASE WHEN status = ? THEN COALESCE(data_conclusao, data_oc_recebida, CURDATE()) ELSE NULL END WHERE id = ?', ['Concluída', id]);
     }
     res.json({ message: "Atualização inline com sucesso." });
   } catch (error) {
@@ -1883,18 +2099,19 @@ app.patch('/api/compras/:id', async (req, res) => {
 
 app.patch('/api/ops/:id', async (req, res) => {
   const { id } = req.params;
-  const updates = req.body;
+  const updates = req.body || {};
+  const entries = Object.entries(updates).filter(([k]) => COLUNAS_OPS_PERMITIDAS.has(k));
 
-  if (Object.keys(updates).length === 0) return res.json({ message: "Nada a atualizar." });
+  if (entries.length === 0) return res.json({ message: "Nada a atualizar." });
 
-  const setClause = Object.keys(updates).map(k => `${k}=?`).join(', ');
-  const values = Object.values(updates);
+  const setClause = entries.map(([k]) => `\`${k}\`=?`).join(', ');
+  const values = entries.map(([, v]) => v);
   values.push(id);
 
   try {
     await db.query(`UPDATE ops_solicitadas SET ${setClause} WHERE id=?`, values);
     if ('status' in updates) {
-      await db.query('UPDATE ops_solicitadas SET data_conclusao = CASE WHEN status = ? THEN COALESCE(data_conclusao, data_solicitacao, CURDATE()) ELSE NULL END WHERE id = ?', ['Finalizado', id]);
+      await db.query('UPDATE ops_solicitadas SET data_conclusao = CASE WHEN status = ? THEN COALESCE(data_conclusao, CURDATE()) ELSE NULL END WHERE id = ?', ['Finalizado', id]);
     }
     res.json({ message: "Atualização inline com sucesso." });
   } catch (error) {
@@ -2115,6 +2332,11 @@ app.get('/api/melhorias', async (req, res) => {
           : row.ativo_projeto_titulo;
         row.custo_implementacao = Number(row.custo_implementacao) || Number(row.custo_adicional) || 0;
       }
+
+      row.data_registro = formatarDataISO(row.data_registro) || null;
+      row.data_conclusao = formatarDataISO(row.data_conclusao) || null;
+      row.created_at = formatarDataHoraISO(row.created_at) || null;
+      row.updated_at = formatarDataHoraISO(row.updated_at) || null;
     });
 
     res.json(rows);
@@ -2250,274 +2472,6 @@ app.patch('/api/melhorias/:id/status', async (req, res) => {
   }
 });
 
-const ensureColumn = async (tableName, columnName, columnDefinition) => {
-  const [rows] = await db.query(
-    `SELECT COUNT(*) AS total
-       FROM information_schema.COLUMNS
-      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
-    [tableName, columnName]
-  );
-  if (Number(rows[0].total) === 0) {
-    await db.query(`ALTER TABLE \`${tableName}\` ADD COLUMN \`${columnName}\` ${columnDefinition}`);
-  }
-};
-
-const ensureProjetosMelhoriaSchema = async () => {
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS controle_compras (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      data_solicitacao DATE NOT NULL,
-      oc_enviada VARCHAR(50),
-      descricao TEXT NOT NULL,
-      setor_destino VARCHAR(100),
-      data_envio_aprovacao DATE,
-      data_aprovacao DATE,
-      oc_recebida VARCHAR(50),
-      data_oc_recebida DATE,
-      status VARCHAR(50) DEFAULT 'Pendente',
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS ops_solicitadas (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      lote VARCHAR(50) NOT NULL,
-      descricao TEXT NOT NULL,
-      referencia VARCHAR(100),
-      data_solicitacao DATE NOT NULL,
-      status VARCHAR(50) DEFAULT 'Pendente',
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS melhorias_processo (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      setor_recebedor VARCHAR(100),
-      titulo VARCHAR(255) NOT NULL,
-      descricao TEXT,
-      tem_projeto_vinculado TINYINT(1) DEFAULT 0,
-      gabarito_referencia VARCHAR(100),
-      custo_implementacao DECIMAL(15,2) DEFAULT 0,
-      ganho_estimado DECIMAL(15,2) DEFAULT 0,
-      periodicidade_ganho VARCHAR(50) DEFAULT 'Anual',
-      tipo_impacto VARCHAR(100),
-      status VARCHAR(50) DEFAULT 'Em Estudo',
-      data_registro DATE,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-
-  // Garantir que melhorias_processo permita múltiplos registros para o mesmo setor (remover índices UNIQUE legados no setor)
-  try {
-    const [uniqueSectorIndexes] = await db.query(`
-      SELECT DISTINCT INDEX_NAME
-        FROM information_schema.STATISTICS
-       WHERE TABLE_SCHEMA = DATABASE()
-         AND TABLE_NAME = 'melhorias_processo'
-         AND NON_UNIQUE = 0
-         AND INDEX_NAME <> 'PRIMARY'
-         AND COLUMN_NAME IN ('setor_recebedor', 'setor', 'setor_alvo', 'codigo', 'codigo_melhoria')
-    `);
-    for (const idxRow of uniqueSectorIndexes) {
-      const idxName = String(idxRow.INDEX_NAME || '').replace(/`/g, '');
-      if (idxName) {
-        await db.query(`ALTER TABLE melhorias_processo DROP INDEX \`${idxName}\``);
-      }
-    }
-  } catch (err) {
-    console.warn('Aviso ao verificar índices UNIQUE de melhorias_processo:', err.message);
-  }
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS projetos_melhoria (
-      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-      referencia VARCHAR(100) NOT NULL,
-      titulo VARCHAR(255) NOT NULL,
-      descricao TEXT,
-      miniatura_url VARCHAR(1000),
-      status_atual VARCHAR(50) NOT NULL DEFAULT 'Projeto',
-      custo_material DECIMAL(15,2) NOT NULL DEFAULT 0,
-      horas DECIMAL(10,2) NOT NULL DEFAULT 0,
-      horas_projeto DECIMAL(10,2) NOT NULL DEFAULT 0,
-      horas_cadastro DECIMAL(10,2) NOT NULL DEFAULT 0,
-      horas_execucao DECIMAL(10,2) NOT NULL DEFAULT 0,
-      custo_mao_obra DECIMAL(15,2) NOT NULL DEFAULT 0,
-      valor_imobilizado DECIMAL(15,2) NOT NULL DEFAULT 0,
-      data_criacao DATE NOT NULL,
-      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-      UNIQUE KEY uq_projetos_melhoria_referencia (referencia),
-      INDEX idx_projetos_melhoria_status (status_atual)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-
-  await ensureColumn('projetos_melhoria', 'descricao', 'TEXT NULL');
-  await ensureColumn('projetos_melhoria', 'miniatura_url', 'VARCHAR(1000) NULL');
-  await ensureColumn('gabaritos', 'miniatura_disp', 'VARCHAR(1000) NULL');
-  await ensureColumn('gabaritos', 'miniatura_conj', 'VARCHAR(1000) NULL');
-  await ensureColumn('projetos_melhoria', 'status_atual', "VARCHAR(50) NOT NULL DEFAULT 'Projeto'");
-  await ensureColumn('projetos_melhoria', 'custo_material', 'DECIMAL(15,2) NOT NULL DEFAULT 0');
-  await ensureColumn('projetos_melhoria', 'horas', 'DECIMAL(10,2) NOT NULL DEFAULT 0');
-  await ensureColumn('projetos_melhoria', 'horas_projeto', 'DECIMAL(10,2) NOT NULL DEFAULT 0');
-  await ensureColumn('projetos_melhoria', 'horas_cadastro', 'DECIMAL(10,2) NOT NULL DEFAULT 0');
-  await ensureColumn('projetos_melhoria', 'horas_execucao', 'DECIMAL(10,2) NOT NULL DEFAULT 0');
-  await ensureColumn('projetos_melhoria', 'custo_mao_obra', 'DECIMAL(15,2) NOT NULL DEFAULT 0');
-  await ensureColumn('projetos_melhoria', 'valor_imobilizado', 'DECIMAL(15,2) NOT NULL DEFAULT 0');
-  await ensureColumn('projetos_melhoria', 'created_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP');
-  await ensureColumn('projetos_melhoria', 'updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
-  await ensureColumn('projetos_melhoria', 'data_criacao', 'DATE NULL');
-  await db.query(`
-    UPDATE projetos_melhoria
-       SET data_criacao = DATE(created_at)
-     WHERE data_criacao IS NULL
-  `);
-  await db.query('ALTER TABLE projetos_melhoria MODIFY COLUMN data_criacao DATE NOT NULL');
-
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS projetos_melhoria_apontamentos_horas (
-      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-      projeto_melhoria_id INT NOT NULL,
-      categoria VARCHAR(50) NOT NULL,
-      data_apontamento DATE NOT NULL,
-      hora_inicio TIME,
-      hora_fim TIME,
-      horas DECIMAL(10,2) NOT NULL,
-      observacao TEXT,
-      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      INDEX idx_projeto_apontamento_data (projeto_melhoria_id, data_apontamento, id),
-      CONSTRAINT fk_apontamento_projeto_melhoria
-        FOREIGN KEY (projeto_melhoria_id) REFERENCES projetos_melhoria(id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-
-  await ensureColumn('melhorias_processo', 'tipo_ativo_vinculado', "VARCHAR(32) NOT NULL DEFAULT 'nenhum'");
-  await ensureColumn('melhorias_processo', 'gabarito_id', 'INT NULL');
-  await ensureColumn('melhorias_processo', 'projeto_melhoria_id', 'INT NULL');
-  await ensureColumn('melhorias_processo', 'custo_adicional', 'DECIMAL(15,2) NOT NULL DEFAULT 0');
-  await db.query(`
-    CREATE TABLE IF NOT EXISTS melhorias_projetos (
-      id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-      melhoria_id INT NOT NULL,
-      projeto_melhoria_id INT NOT NULL,
-      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE KEY uq_melhoria_projeto (melhoria_id, projeto_melhoria_id),
-      INDEX idx_mp_melhoria (melhoria_id),
-      INDEX idx_mp_projeto (projeto_melhoria_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-  `);
-  try {
-    await db.query(`
-      INSERT IGNORE INTO melhorias_projetos (melhoria_id, projeto_melhoria_id)
-      SELECT id, projeto_melhoria_id FROM melhorias_processo WHERE projeto_melhoria_id IS NOT NULL
-    `);
-    await db.query(`
-      INSERT IGNORE INTO melhorias_projetos (melhoria_id, projeto_melhoria_id)
-      SELECT m.id, p.id FROM melhorias_processo m
-      JOIN projetos_melhoria p ON (
-        LOWER(TRIM(p.referencia)) = LOWER(TRIM(m.gabarito_referencia))
-        OR LOWER(TRIM(p.titulo)) = LOWER(TRIM(m.gabarito_referencia))
-        OR FIND_IN_SET(p.referencia, REPLACE(m.gabarito_referencia, ' ', ''))
-      )
-      WHERE m.gabarito_referencia IS NOT NULL AND m.gabarito_referencia != ''
-    `);
-    await db.query(`
-      UPDATE melhorias_processo m
-      JOIN (
-        SELECT mp.melhoria_id, COALESCE(SUM(p.valor_imobilizado), 0) AS soma_proj, COUNT(p.id) as qtd
-          FROM melhorias_projetos mp
-          JOIN projetos_melhoria p ON p.id = mp.projeto_melhoria_id
-         GROUP BY mp.melhoria_id
-      ) s ON s.melhoria_id = m.id
-      SET m.custo_implementacao = s.soma_proj + COALESCE(m.custo_adicional, 0),
-          m.tem_projeto_vinculado = 1
-    `);
-    await db.query(`
-      UPDATE melhorias_processo m
-      LEFT JOIN melhorias_projetos mp ON mp.melhoria_id = m.id
-      SET m.tem_projeto_vinculado = 0,
-          m.custo_adicional = 0
-      WHERE mp.id IS NULL AND (m.gabarito_id IS NULL)
-    `);
-  } catch (migErr) {
-    console.warn('Aviso na migração melhorias_projetos:', migErr.message);
-  }
-  await ensureColumn('controle_compras', 'data_conclusao', 'DATE NULL');
-  await ensureColumn('controle_compras', 'updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
-  await ensureColumn('ops_solicitadas', 'data_conclusao', 'DATE NULL');
-  await ensureColumn('ops_solicitadas', 'updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
-  await ensureColumn('melhorias_processo', 'data_conclusao', 'DATE NULL');
-  await ensureColumn('melhorias_processo', 'updated_at', 'TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP');
-  await ensureColumn('projetos_melhoria', 'data_conclusao', 'DATE NULL');
-  try {
-    await db.query("ALTER TABLE users MODIFY COLUMN initials VARCHAR(10) NOT NULL");
-    await ensureColumn('users', 'role', "VARCHAR(100) NULL DEFAULT 'Engenharia'");
-    await ensureColumn('users', 'avatarColor', 'VARCHAR(150) NULL');
-  } catch (e) {
-    console.warn('Aviso ao verificar colunas de perfil em users:', e.message);
-  }
-  try {
-    await ensureColumn('kanban_tasks', 'is_rotina', 'TINYINT(1) NOT NULL DEFAULT 0');
-    await ensureColumn('kanban_tasks', 'frequencia', 'VARCHAR(32) NULL');
-    await ensureColumn('kanban_tasks', 'proxima_execucao', 'DATE NULL');
-    await db.query("ALTER TABLE kanban_tasks MODIFY COLUMN tag VARCHAR(50) NULL DEFAULT 'Processo'");
-    await db.query(`
-      CREATE TABLE IF NOT EXISTS kanban_rotina_logs (
-        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-        tarefa_id VARCHAR(100) NOT NULL,
-        usuario_id VARCHAR(100) NULL,
-        usuario_nome VARCHAR(255) NULL,
-        data_prevista DATE NOT NULL,
-        data_execucao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        no_prazo TINYINT(1) NOT NULL DEFAULT 1,
-        observacao TEXT NULL,
-        INDEX idx_rotina_log_tarefa (tarefa_id),
-        INDEX idx_rotina_log_data (data_execucao)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    `);
-  } catch (e) {
-    console.warn('Aviso ao verificar schema de rotinas do Kanban:', e.message);
-  }
-  try {
-    await ensureColumn('gabaritos', 'data_conclusao', 'DATE NULL');
-    await ensureColumn('gabarito_alteracoes', 'data_conclusao', 'DATE NULL');
-    await db.query(`
-      UPDATE gabaritos g
-         SET g.data_conclusao = COALESCE(
-               (SELECT DATE(h.data_mudanca) FROM gabarito_historico h WHERE h.gabarito_id = g.id AND h.status IN ('Concluído', 'Liberado') ORDER BY h.id ASC LIMIT 1),
-               DATE(g.data_criacao)
-             )
-       WHERE g.status_atual IN ('Concluído', 'Liberado') AND g.data_conclusao IS NULL
-    `);
-    await db.query(`
-      UPDATE gabarito_alteracoes
-         SET data_conclusao = DATE(data_solicitacao)
-       WHERE status = 'Concluído' AND data_conclusao IS NULL
-    `);
-  } catch (e) {
-    console.warn('Aviso ao verificar data_conclusao em gabaritos:', e.message);
-  }
-  await db.query(`UPDATE controle_compras SET data_conclusao = COALESCE(data_conclusao, data_oc_recebida, data_aprovacao, data_solicitacao) WHERE status = 'Concluída'`);
-  await db.query(`UPDATE ops_solicitadas SET data_conclusao = CASE WHEN data_solicitacao >= '2000-01-01' THEN data_solicitacao WHEN created_at >= '2000-01-01' THEN DATE(created_at) ELSE data_solicitacao END WHERE status = 'Finalizado' AND (data_conclusao IS NULL OR data_conclusao = '2026-11-03')`);
-  await db.query(`UPDATE melhorias_processo SET data_conclusao = COALESCE(data_registro, DATE(created_at)) WHERE status = 'Implementado' AND (data_conclusao IS NULL OR data_conclusao = '2026-11-03')`);
-  await db.query(`UPDATE projetos_melhoria SET data_conclusao = COALESCE(data_criacao, DATE(created_at)) WHERE status_atual = 'Concluído' AND (data_conclusao IS NULL OR data_conclusao = '2026-11-03')`);
-
-  const [foreignKeys] = await db.query(
-    `SELECT COUNT(*) AS total FROM information_schema.TABLE_CONSTRAINTS
-      WHERE CONSTRAINT_SCHEMA = DATABASE()
-        AND TABLE_NAME = 'melhorias_processo'
-        AND CONSTRAINT_NAME = 'fk_melhoria_projeto_infraestrutura'`
-  );
-  if (Number(foreignKeys[0].total) === 0) {
-    await db.query(`
-      ALTER TABLE melhorias_processo
-      ADD CONSTRAINT fk_melhoria_projeto_infraestrutura
-      FOREIGN KEY (projeto_melhoria_id) REFERENCES projetos_melhoria(id) ON DELETE SET NULL
-    `);
-  }
-};
-
 const recalcularMelhoriasDeProjeto = async (projetoId) => {
   try {
     const [links] = await db.query(
@@ -2546,9 +2500,9 @@ const recalcularMelhoriasDeProjeto = async (projetoId) => {
 const recalcularProjetoMelhoria = async (projetoId) => {
   await db.query(
     `UPDATE projetos_melhoria
-        SET horas = COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_execucao, 0),
-            custo_mao_obra = (COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_execucao, 0)) * 60 * 1.4,
-            valor_imobilizado = COALESCE(custo_material, 0) + ((COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_execucao, 0)) * 60 * 1.4)
+        SET horas_total = COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_montagem, 0),
+            custo_mao_obra = (COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_montagem, 0)) * 60 * 1.4,
+            valor_imobilizado = COALESCE(custo_material, 0) + ((COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_montagem, 0)) * 60 * 1.4)
       WHERE id = ?`,
     [projetoId]
   );
@@ -2556,22 +2510,27 @@ const recalcularProjetoMelhoria = async (projetoId) => {
 };
 
 const criarGabaritoVinculado = async (connection, asset, dataRegistro) => {
+  const custoMat = Math.max(0, Number(asset.custo_material) || 0);
+  const dataValida = dataRegistro || new Date().toISOString().slice(0, 10);
   const [result] = await connection.query(
     `INSERT INTO gabaritos (
-      referencia, nome, conjunto, ref_conjunto, ref_maquina, desc_maquina, data_criacao,
-      status_atual, tamanho, qtd, mp_custo_transformacao, horas, horas_projeto,
-      horas_cadastro, horas_execucao, media_projeto_execucao, valor_total,
+      referencia, nome, conjunto, ref_conjunto, modelo_maquina, data_criacao,
+      status_atual, tamanho, qtd, mp_custo_transformacao, horas_projeto,
+      horas_cadastro, horas_montagem, horas_total, media_projeto_execucao, valor_total,
       miniatura_disp, miniatura_conj
-    ) VALUES (?, ?, '', '', '', '', ?, 'Projeto', 'M', 1, ?, 0, 0, 0, 0, 0, ?, ?, NULL)`,
+    ) VALUES (?, ?, '', '', NULL, ?, 'Projeto', 'M', 1, ?, 0, 0, 0, 0, 0, ?, ?, NULL)`,
     [
-      asset.referencia, asset.titulo, dataRegistro || new Date().toISOString().slice(0, 10),
-      Math.max(0, Number(asset.custo_material) || 0), Math.max(0, Number(asset.custo_material) || 0),
+      asset.referencia?.trim() || null,
+      asset.titulo,
+      dataValida,
+      custoMat,
+      custoMat,
       asset.miniatura_url || null
     ]
   );
   await connection.query(
     'INSERT INTO gabarito_historico (gabarito_id, status, data_mudanca) VALUES (?, ?, ?)',
-    [result.insertId, 'Projeto', dataRegistro || new Date().toISOString().slice(0, 10)]
+    [result.insertId, 'Projeto', dataValida]
   );
   return result.insertId;
 };
@@ -2593,7 +2552,14 @@ app.get('/api/ativos-imobilizados', async (req, res) => {
 app.get('/api/projetos-melhoria', async (req, res) => {
   try {
     const [rows] = await db.query('SELECT * FROM projetos_melhoria ORDER BY data_criacao DESC, id DESC');
-    res.json(rows);
+    const formatted = rows.map(row => ({
+      ...row,
+      data_criacao: formatarDataISO(row.data_criacao) || null,
+      data_conclusao: formatarDataISO(row.data_conclusao) || null,
+      created_at: formatarDataHoraISO(row.created_at) || null,
+      updated_at: formatarDataHoraISO(row.updated_at) || null,
+    }));
+    res.json(formatted);
   } catch (error) {
     console.error('Erro GET /api/projetos-melhoria:', error);
     res.status(500).json({ error: 'Erro ao buscar projetos de infraestrutura.' });
@@ -2746,153 +2712,62 @@ app.delete('/api/projetos-melhoria/:id', async (req, res) => {
   }
 });
 
-app.get('/api/projetos-melhoria/:id/apontamentos', async (req, res) => {
-  try {
-    const params = [req.params.id];
-    let query = 'SELECT * FROM projetos_melhoria_apontamentos_horas WHERE projeto_melhoria_id = ?';
-    if (req.query.categoria) {
-      query += ' AND categoria = ?';
-      params.push(req.query.categoria);
-    }
-    query += ' ORDER BY data_apontamento DESC, id DESC';
-    const [rows] = await db.query(query, params);
-    res.json(rows);
-  } catch (error) {
-    console.error('Erro ao buscar apontamentos do projeto:', error);
-    res.status(500).json({ error: 'Erro ao buscar apontamentos de horas.' });
-  }
-});
-
-app.post('/api/projetos-melhoria/:id/apontamentos', async (req, res) => {
-  const { categoria, data_apontamento, hora_inicio, hora_fim, horas, observacao } = req.body;
-  const categories = { Projeto: 'horas_projeto', Cadastro: 'horas_cadastro', Execucao: 'horas_execucao', 'Execução': 'horas_execucao' };
-  const column = categories[categoria];
-  const amount = Number(horas);
-  if (!column || !Number.isFinite(amount) || amount <= 0) {
-    return res.status(400).json({ error: 'Categoria e duração válida são obrigatórias.' });
-  }
+// =========================================================
+// ROTAS DE APONTAMENTO / AJUSTE DIRETO DE HORAS EM PROJETOS DE INFRAESTRUTURA
+// =========================================================
+const atualizarHorasProjetoInfraHandler = async (req, res) => {
+  const projetoId = req.params.id;
   const connection = await db.getConnection();
   try {
     await connection.beginTransaction();
-    const [result] = await connection.query(
-      `INSERT INTO projetos_melhoria_apontamentos_horas
-        (projeto_melhoria_id, categoria, data_apontamento, hora_inicio, hora_fim, horas, observacao)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [req.params.id, categoria === 'Execução' ? 'Execucao' : categoria, data_apontamento || new Date().toISOString().slice(0, 10), hora_inicio || null, hora_fim || null, amount, observacao || '']
-    );
-    await connection.query(`UPDATE projetos_melhoria SET ${column} = ${column} + ? WHERE id = ?`, [amount, req.params.id]);
+    const resultado = await atualizarHorasDiretas('projeto_infra', projetoId, req.body || {}, connection);
+    if (!resultado) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Projeto de infraestrutura não encontrado.' });
+    }
     await connection.commit();
-    await recalcularProjetoMelhoria(req.params.id);
-    res.status(201).json({ id: result.insertId });
+    await recalcularMelhoriasDeProjeto(projetoId);
+    const [updatedRows] = await db.query('SELECT * FROM projetos_melhoria WHERE id = ?', [projetoId]);
+    res.json({ success: true, ...resultado, projeto: updatedRows[0] || null });
   } catch (error) {
     await connection.rollback();
-    console.error('Erro POST apontamento de projeto:', error);
-    res.status(500).json({ error: 'Erro ao salvar apontamento de horas.' });
+    console.error('Erro ao atualizar horas do projeto:', error);
+    const status = /inválid|obrigatóri|negativo|diferente de zero/i.test(error.message || '') ? 400 : 500;
+    res.status(status).json({ error: error.message || 'Erro ao salvar apontamento de horas.' });
   } finally {
     connection.release();
   }
-});
+};
 
-app.put('/api/projetos-melhoria/:id/apontamentos/:apontamentoId', async (req, res) => {
-  const { data_apontamento, horas, hora_inicio, hora_fim, observacao } = req.body;
-  const amount = Number(horas);
-  if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'Duração válida é obrigatória.' });
-  const connection = await db.getConnection();
+app.put('/api/projetos-melhoria/:id/horas', atualizarHorasProjetoInfraHandler);
+app.post('/api/projetos-melhoria/:id/horas', atualizarHorasProjetoInfraHandler);
+app.post('/api/projetos-melhoria/:id/apontamentos', atualizarHorasProjetoInfraHandler);
+app.put('/api/projetos-melhoria/:id/apontamentos', atualizarHorasProjetoInfraHandler);
+
+app.get('/api/projetos-melhoria/:id/horas', async (req, res) => {
   try {
-    await connection.beginTransaction();
-    const [rows] = await connection.query(
-      'SELECT categoria, horas, data_apontamento FROM projetos_melhoria_apontamentos_horas WHERE id = ? AND projeto_melhoria_id = ? FOR UPDATE',
-      [req.params.apontamentoId, req.params.id]
-    );
-    if (!rows.length) {
-      await connection.rollback();
-      return res.status(404).json({ error: 'Apontamento não encontrado.' });
-    }
-    const categories = { Projeto: 'horas_projeto', Cadastro: 'horas_cadastro', Execucao: 'horas_execucao' };
-    const column = categories[rows[0].categoria];
-    if (!column) {
-      await connection.rollback();
-      return res.status(400).json({ error: 'Categoria de apontamento inválida.' });
-    }
-    const delta = amount - Number(rows[0].horas);
-    await connection.query(
-      `UPDATE projetos_melhoria_apontamentos_horas
-          SET data_apontamento = ?, hora_inicio = ?, hora_fim = ?, horas = ?, observacao = ?
+    const [rows] = await db.query(
+      `SELECT id, horas_projeto, horas_cadastro, horas_montagem, horas_total,
+              custo_material, custo_mao_obra, valor_imobilizado
+         FROM projetos_melhoria
         WHERE id = ?`,
-      [data_apontamento || rows[0].data_apontamento, hora_inicio || null, hora_fim || null, amount, observacao || '', req.params.apontamentoId]
-    );
-    await connection.query(`UPDATE projetos_melhoria SET ${column} = ${column} + ? WHERE id = ?`, [delta, req.params.id]);
-    await connection.commit();
-    await recalcularProjetoMelhoria(req.params.id);
-    res.json({ success: true });
-  } catch (error) {
-    await connection.rollback();
-    console.error('Erro PUT apontamento de projeto:', error);
-    res.status(500).json({ error: 'Erro ao editar apontamento de horas.' });
-  } finally {
-    connection.release();
-  }
-});
-
-app.delete('/api/projetos-melhoria/:id/apontamentos/:apontamentoId', async (req, res) => {
-  const connection = await db.getConnection();
-  try {
-    await connection.beginTransaction();
-    const [rows] = await connection.query(
-      'SELECT categoria, horas FROM projetos_melhoria_apontamentos_horas WHERE id = ? AND projeto_melhoria_id = ? FOR UPDATE',
-      [req.params.apontamentoId, req.params.id]
+      [req.params.id]
     );
     if (!rows.length) {
-      await connection.rollback();
-      return res.status(404).json({ error: 'Apontamento não encontrado.' });
+      return res.status(404).json({ error: 'Projeto de infraestrutura não encontrado.' });
     }
-    const categories = { Projeto: 'horas_projeto', Cadastro: 'horas_cadastro', Execucao: 'horas_execucao' };
-    const column = categories[rows[0].categoria];
-    if (!column) {
-      await connection.rollback();
-      return res.status(400).json({ error: 'Categoria de apontamento inválida.' });
-    }
-    await connection.query('DELETE FROM projetos_melhoria_apontamentos_horas WHERE id = ?', [req.params.apontamentoId]);
-    await connection.query(`UPDATE projetos_melhoria SET ${column} = GREATEST(0, ${column} - ?) WHERE id = ?`, [Number(rows[0].horas), req.params.id]);
-    await connection.commit();
-    await recalcularProjetoMelhoria(req.params.id);
-    res.json({ success: true });
+    res.json(rows[0]);
   } catch (error) {
-    await connection.rollback();
-    console.error('Erro DELETE apontamento de projeto:', error);
-    res.status(500).json({ error: 'Erro ao excluir apontamento de horas.' });
-  } finally {
-    connection.release();
+    console.error('Erro ao buscar horas do projeto:', error);
+    res.status(500).json({ error: 'Erro ao buscar horas do projeto.' });
   }
 });
 
 // =========================================================
-// LIGANDO O SERVIDOR 
+// LIGANDO O SERVIDOR (ZERO ALTERAÇÕES NO SCHEMA DO BANCO)
 // =========================================================
 const PORT = process.env.PORT || 3000;
 
-// Migração idempotente: registros legados tinham apenas o campo "horas" (Horas Execução) preenchido manualmente.
-// Agora horas = Projeto + Cadastro + Montagem; o saldo legado não distribuído é alocado em Montagem (horas_execucao).
-const migrarHorasLegadas = async () => {
-  try {
-    const [r] = await db.query(`
-      UPDATE gabaritos
-         SET horas_execucao = COALESCE(horas_execucao, 0) + (COALESCE(horas, 0) - (COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_execucao, 0)))
-       WHERE COALESCE(horas, 0) - (COALESCE(horas_projeto, 0) + COALESCE(horas_cadastro, 0) + COALESCE(horas_execucao, 0)) > 0.001
-    `);
-    if (r.affectedRows) console.log(`🔧 Horas legadas migradas para Montagem em ${r.affectedRows} gabarito(s).`);
-  } catch (e) {
-    console.error('Falha na migração de horas legadas:', e.message);
-  }
-};
-
-const iniciarServidor = async () => {
-  await ensureProjetosMelhoriaSchema();
-  await migrarHorasLegadas();
-  app.listen(PORT, () => console.log(`🚀 Servidor backend rodando na porta ${PORT}`));
-};
-
-iniciarServidor().catch(error => {
-  console.error('Falha ao preparar o banco de dados:', error);
-  process.exitCode = 1;
+app.listen(PORT, () => {
+  console.log(`🚀 Servidor backend rodando na porta ${PORT}`);
 });

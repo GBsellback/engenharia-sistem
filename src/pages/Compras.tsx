@@ -6,6 +6,7 @@ import { Compra, ModalCompra } from '../components/ModalCompra';
 import { OP, ModalOp } from '../components/ModalOp';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { SlidingTabs } from '../components/SlidingTabs';
+import { useContextMenu, type ContextMenuItem } from '../components/ContextMenuContext';
 
 const getStatusCompraHex = (status?: string) => {
   switch (status) {
@@ -104,7 +105,7 @@ const StatusPortalDropdown: React.FC<{
             top: dropdownPosition.top,
             left: dropdownPosition.left,
             width: dropdownPosition.width,
-            zIndex: 3000,
+            zIndex: 9999,
             animation: 'slideDownControl 0.15s ease-out',
           }}
           onClick={(e) => e.stopPropagation()}
@@ -135,6 +136,7 @@ const StatusPortalDropdown: React.FC<{
 };
 
 export const Compras = () => {
+  const { showContextMenu } = useContextMenu();
   const [abaAtiva, setAbaAtiva] = useState<'compras' | 'ops'>('compras');
 
   // Estados para as listas
@@ -174,7 +176,7 @@ export const Compras = () => {
   // Formulário Compra
   const [formCompra, setFormCompra] = useState<Partial<Compra>>({
     data_solicitacao: '', oc_enviada: '', descricao: '', setor_destino: '',
-    data_envio_aprovacao: '', data_aprovacao: '', oc_recebida: '', data_oc_recebida: '', status: 'Pendente'
+    data_envio_aprovacao: '', data_aprovacao: '', data_oc_recebida: '', status: 'Pendente'
   });
 
   // Formulário OP
@@ -239,9 +241,9 @@ export const Compras = () => {
     }
     try {
       const res = await fetch(`http://localhost:3000/api/compras/${c.id}`, {
-        method: 'PATCH',
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates)
+        body: JSON.stringify({ ...c, ...updates })
       });
       if (res.ok) carregarDados();
       else toast.error('Erro ao atualizar status da compra');
@@ -390,7 +392,6 @@ export const Compras = () => {
       String(c.descricao || '').toLowerCase().includes(termo) ||
       String(c.oc_enviada || '').toLowerCase().includes(termo) ||
       String(c.setor_destino || '').toLowerCase().includes(termo) ||
-      String(c.oc_recebida || '').toLowerCase().includes(termo) ||
       String(c.status || '').toLowerCase().includes(termo)
     );
   }, [compras, busca]);
@@ -585,6 +586,36 @@ export const Compras = () => {
     setIsModalOpOpen(true);
   };
 
+  const abrirMenuCompra = (event: React.MouseEvent<HTMLElement>, compra: Compra) => {
+    event.stopPropagation();
+    const items: ContextMenuItem[] = [
+      { sectionTitle: `Solicitação de Compra #${compra.id}` },
+      { label: 'Editar Registro', icon: <i className="bi bi-pencil" />, onClick: () => abrirModalCompra(compra) },
+      { label: 'Copiar Nº OC', icon: <i className="bi bi-clipboard" />, onClick: () => copiarTexto(compra.oc_enviada, 'Nº OC'), disabled: !compra.oc_enviada?.trim() },
+      ...(compra.status === 'Pendente'
+        ? [{ label: 'Marcar como Concluída', icon: <i className="bi bi-check2-circle" />, onClick: () => void atualizarStatusCompra(compra, 'Concluída') }]
+        : []),
+      { divider: true },
+      { label: 'Excluir Registro', icon: <i className="bi bi-trash" />, variant: 'danger', onClick: () => deletarCompra(compra.id) },
+    ];
+    showContextMenu(event, items);
+  };
+
+  const abrirMenuOp = (event: React.MouseEvent<HTMLElement>, op: OP) => {
+    event.stopPropagation();
+    const items: ContextMenuItem[] = [
+      { sectionTitle: `OP ${op.lote?.trim() || `#${op.id}`}` },
+      { label: 'Editar Registro', icon: <i className="bi bi-pencil" />, onClick: () => abrirModalOp(op) },
+      { label: 'Copiar Lote', icon: <i className="bi bi-clipboard" />, onClick: () => copiarTexto(op.lote, 'Lote'), disabled: !op.lote?.trim() },
+      ...(op.status === 'Pendente'
+        ? [{ label: 'Marcar como Finalizada', icon: <i className="bi bi-check2-circle" />, onClick: () => void atualizarStatusOp(op.id, 'Finalizado') }]
+        : []),
+      { divider: true },
+      { label: 'Excluir Registro', icon: <i className="bi bi-trash" />, variant: 'danger', onClick: () => deletarOp(op.id) },
+    ];
+    showContextMenu(event, items);
+  };
+
   const filtroStatusAtual = abaAtiva === 'compras' ? filtroStatusCompra : filtroStatusOp;
   const totalExibido = abaAtiva === 'compras' ? comprasFiltradas.length : opsFiltradas.length;
 
@@ -604,6 +635,14 @@ export const Compras = () => {
         gap: '12px',
         boxSizing: 'border-box',
       }}
+      onContextMenu={(event) => showContextMenu(event, [
+        { sectionTitle: 'Compras e OPs' },
+        { label: '+ Nova Solicitação de Compra', icon: <i className="bi bi-cart-plus" />, onClick: () => abrirModalCompra() },
+        { label: '+ Nova OP', icon: <i className="bi bi-clipboard2-plus" />, onClick: () => abrirModalOp() },
+        { divider: true },
+        { label: `Alternar para ${abaAtiva === 'compras' ? 'OPs' : 'Compras'}`, icon: <i className="bi bi-arrow-left-right" />, onClick: () => setAbaAtiva(abaAtiva === 'compras' ? 'ops' : 'compras') },
+        { label: 'Limpar Filtros', icon: <i className="bi bi-funnel" />, onClick: () => { setBusca(''); setFiltroStatusCompra('Todos'); setFiltroStatusOp('Todos'); } },
+      ])}
     >
       {/* Cabeçalho */}
       <div
@@ -875,6 +914,7 @@ export const Compras = () => {
                       className={`rounded-4 hc-row-card flex-shrink-0 ${isDelayed ? 'hc-row-card--delayed' : ''}`}
                       style={{ '--status-color': borderColor, cursor: 'pointer' } as React.CSSProperties}
                       onClick={() => abrirModalCompra(c)}
+                      onContextMenu={(event) => abrirMenuCompra(event, c)}
                     >
                       <div className="hc-grid-compras">
                         {/* Data Solicitação (Inline Edit) */}
@@ -972,6 +1012,7 @@ export const Compras = () => {
                       className={`rounded-4 hc-row-card flex-shrink-0 ${isDelayed ? 'hc-row-card--delayed' : ''}`}
                       style={{ '--status-color': borderColor, cursor: 'pointer' } as React.CSSProperties}
                       onClick={() => abrirModalOp(o)}
+                      onContextMenu={(event) => abrirMenuOp(event, o)}
                     >
                       <div className="hc-grid-ops">
                         {/* Lote */}

@@ -1,6 +1,8 @@
-import React, { useState, useMemo, useRef, useEffect } from "react";
+import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
+import { useLocation, useNavigate } from 'react-router-dom';
 import { createPortal } from "react-dom";
 import toast from 'react-hot-toast';
+import { useContextMenu, type ContextMenuItem } from '../components/ContextMenuContext';
 import { SlidingTabs } from '../components/SlidingTabs';
 import { AirbnbCalendar } from '../components/AirbnbCalendar';
 import {
@@ -115,11 +117,16 @@ export interface ChecklistItem {
 }
 export interface Comment {
   id: string;
+  userId?: string;
   user: string;
+  initials?: string;
+  avatarColor?: string | null;
   avatar: string;
   text: string;
   time: string;
   isSystem?: boolean;
+  completionDate?: string;
+  edited?: boolean;
   reactions?: string[];
   attachedFile?: Attachment;
 }
@@ -274,6 +281,11 @@ const obterHoraAtual = () => {
   return `${d}/${m} às ${h}:${min}`;
 };
 
+const obterDataHoraLocalISO = () => {
+  const now = new Date();
+  return `${formatDateToIsoLocal(now)}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+};
+
 const getPriorityIconColor = (prio?: string) => {
   switch (prio) {
     case "Urgente": return "#ef4444";
@@ -356,7 +368,7 @@ export const UserAvatar: React.FC<{
   const displayInitials = useMemo(() => formatInitials(user.initials, user.name), [user.initials, user.name]);
 
   const hasValidPhoto = Boolean(user.avatarUrl && !user.avatarUrl.includes("ui-avatars.com") && !imageError);
-  const fontSize = size <= 22 ? "9px" : size <= 26 ? "10px" : size <= 30 ? "11px" : "12px";
+  const fontSize = size <= 22 ? "9px" : size <= 26 ? "10px" : size <= 32 ? "11px" : "12px";
 
   return (
     <div
@@ -453,6 +465,63 @@ export const UserAvatar: React.FC<{
         </div>
       )}
     </div>
+  );
+};
+
+const resolveCommentAuthorUser = (
+  c: Comment,
+  allUsers: User[],
+  fallbackLogged?: User
+): User => {
+  const byId =
+    c.userId !== undefined && c.userId !== null && String(c.userId).trim() !== ""
+      ? allUsers.find((u) => String(u.id) === String(c.userId))
+      : undefined;
+  const normAuthor = String(c.user || "").trim().toLowerCase();
+  const byName =
+    !byId && normAuthor
+      ? allUsers.find(
+          (u) =>
+            String(u.name || "").trim().toLowerCase() === normAuthor ||
+            String(u.initials || "").trim().toLowerCase() === normAuthor
+        )
+      : undefined;
+  const matched =
+    byId ||
+    byName ||
+    (fallbackLogged &&
+    ((c.userId && String(fallbackLogged.id) === String(c.userId)) ||
+      String(fallbackLogged.name || "").trim().toLowerCase() === normAuthor ||
+      String(fallbackLogged.initials || "").trim().toLowerCase() === normAuthor)
+      ? fallbackLogged
+      : undefined);
+
+  if (matched) {
+    return {
+      ...matched,
+      avatarUrl: matched.avatarUrl || c.avatar || "",
+    };
+  }
+
+  return {
+    id: c.userId || c.user || "0",
+    name: c.user || "Usuário",
+    initials: c.initials || formatInitials(undefined, c.user || "U"),
+    avatarUrl: c.avatar || "",
+    avatarColor: c.avatarColor || null,
+  };
+};
+
+const isCommentOwnedByUser = (c: Comment, currentUser: User): boolean => {
+  if (c.isSystem) return false;
+  if (c.userId !== undefined && c.userId !== null && String(c.userId).trim() !== "") {
+    return String(c.userId) === String(currentUser.id);
+  }
+  const authorNorm = String(c.user || "").trim().toLowerCase();
+  if (!authorNorm) return false;
+  return (
+    authorNorm === String(currentUser.name || "").trim().toLowerCase() ||
+    authorNorm === String(currentUser.initials || "").trim().toLowerCase()
   );
 };
 
@@ -939,6 +1008,7 @@ const TaskModal = ({
   onCreateTask,
   initialSessionSubtasks,
   onSaveSessionSubtasks,
+  onSyncComments,
 }: {
   taskPath: Task[];
   onBack: () => void;
@@ -956,6 +1026,7 @@ const TaskModal = ({
   onCreateTask: (task: Task) => Promise<void> | void;
   initialSessionSubtasks?: Task[];
   onSaveSessionSubtasks?: (taskId: string, subtasks: Task[]) => void;
+  onSyncComments?: (taskId: string, comments: Comment[]) => void;
 }) => {
 
   const [task, setTask] = useState<Task>(incomingTask);
@@ -1353,10 +1424,35 @@ const TaskModal = ({
     }
   }, [incomingTask, hasAnyChange]);
 
-  // Tecla Escape para fechar modal ou alerta de confirmação
+  const [openCommentMenuId, setOpenCommentMenuId] = useState<string | null>(null);
+  const [commentContextMenu, setCommentContextMenu] = useState<{ x: number; y: number; commentId: string } | null>(null);
+  const [hoveredCommentMenuOpt, setHoveredCommentMenuOpt] = useState<string | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentText, setEditingCommentText] = useState("");
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
+  const [isSavingCommentAction, setIsSavingCommentAction] = useState(false);
+
+  // Tecla Escape para fechar fluxos inline de comentário, alerta de confirmação ou modal
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (commentContextMenu) {
+          setCommentContextMenu(null);
+          return;
+        }
+        if (openCommentMenuId) {
+          setOpenCommentMenuId(null);
+          return;
+        }
+        if (editingCommentId) {
+          setEditingCommentId(null);
+          setEditingCommentText("");
+          return;
+        }
+        if (deletingCommentId) {
+          setDeletingCommentId(null);
+          return;
+        }
         if (showConfirmClose) {
           setShowConfirmClose(false);
         } else {
@@ -1366,7 +1462,7 @@ const TaskModal = ({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [showConfirmClose, hasUnsavedChanges]);
+  }, [showConfirmClose, hasUnsavedChanges, commentContextMenu, openCommentMenuId, editingCommentId, deletingCommentId]);
 
   const onUpdate = (updatedTask: Task) => {
     if (updatedTask.id === task.id) {
@@ -1705,10 +1801,14 @@ const TaskModal = ({
 
   const handleStatusChange = (newColId: string) => {
     const newCol = columns.find((c) => c.id === newColId);
+    const statusLog = logActivity(`moveu a tarefa para a coluna "${newCol?.title}"`);
     onUpdate({
       ...task,
       columnId: newColId,
-      comments: [...task.comments, logActivity(`moveu a tarefa para a coluna "${newCol?.title}"`)]
+      comments: [...task.comments, {
+        ...statusLog,
+        ...(newColId === "concluido" ? { completionDate: obterDataHoraLocalISO() } : {}),
+      }]
     });
     setDropdownStatus(false);
   };
@@ -1749,13 +1849,139 @@ const TaskModal = ({
     e.preventDefault();
     if (!newComment.trim()) return;
     const comment: Comment = {
-      id: String(Date.now()), user: loggedUser.name, avatar: loggedUser.avatarUrl,
-      text: newComment.trim(), time: obterHoraAtual(), isSystem: false
+      id: String(Date.now()),
+      userId: String(loggedUser.id),
+      user: loggedUser.name,
+      initials: loggedUser.initials,
+      avatarColor: loggedUser.avatarColor || null,
+      avatar: loggedUser.avatarUrl || "",
+      text: newComment.trim(),
+      time: obterHoraAtual(),
+      isSystem: false,
     };
     const updated = { ...task, description: localDesc, comments: [...task.comments, comment] };
     setTask(updated);
     setNewComment("");
     await globalUpdate(updated);
+  };
+
+  const handleSaveEditedComment = async (commentObj: Comment) => {
+    const trimmed = editingCommentText.trim();
+    if (!trimmed) {
+      showToast("Aviso", "O comentário não pode ficar vazio.", "warning");
+      return;
+    }
+    if (!isCommentOwnedByUser(commentObj, loggedUser)) {
+      showToast("Acesso negado", "Você só pode editar seus próprios comentários.", "danger");
+      return;
+    }
+    if (trimmed === commentObj.text.trim()) {
+      setEditingCommentId(null);
+      setEditingCommentText("");
+      return;
+    }
+
+    setIsSavingCommentAction(true);
+    const optimisticComments = task.comments.map((item) =>
+      item.id === commentObj.id
+        ? { ...item, userId: String(loggedUser.id), text: trimmed, edited: true }
+        : item
+    );
+
+    try {
+      const res = await fetch(`http://localhost:3000/api/kanban/comentarios/${encodeURIComponent(commentObj.id)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "x-user-id": String(loggedUser.id),
+        },
+        body: JSON.stringify({
+          taskId: task.id,
+          text: trimmed,
+          usuario_id: loggedUser.id,
+        }),
+      });
+
+      if (res.status === 403 || res.status === 401) {
+        const errData = await res.json().catch(() => ({}));
+        showToast("Acesso negado", errData.error || "Sem permissão para editar este comentário.", "danger");
+        return;
+      }
+
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const syncedComments: Comment[] = Array.isArray(data?.comments) ? data.comments : optimisticComments;
+        setTask((prev) => ({ ...prev, comments: syncedComments }));
+        onSyncComments?.(task.id, syncedComments);
+      } else if (res.status === 404) {
+        // Fallback caso o processo Node ainda não tenha sido reiniciado após adicionar a rota
+        setTask((prev) => ({ ...prev, comments: optimisticComments }));
+        await globalUpdate({ ...incomingTask, comments: optimisticComments });
+      } else {
+        throw new Error("Falha ao atualizar comentário.");
+      }
+
+      setEditingCommentId(null);
+      setEditingCommentText("");
+    } catch (err) {
+      console.error("Erro ao editar comentário:", err);
+      showToast("Erro", "Não foi possível salvar a edição do comentário.", "danger");
+    } finally {
+      setIsSavingCommentAction(false);
+    }
+  };
+
+  const handleConfirmDeleteComment = async (commentObj: Comment) => {
+    if (!isCommentOwnedByUser(commentObj, loggedUser)) {
+      showToast("Acesso negado", "Você só pode excluir seus próprios comentários.", "danger");
+      return;
+    }
+
+    setIsSavingCommentAction(true);
+    const remainingComments = task.comments.filter((item) => item.id !== commentObj.id);
+
+    try {
+      const res = await fetch(
+        `http://localhost:3000/api/kanban/comentarios/${encodeURIComponent(commentObj.id)}?taskId=${encodeURIComponent(task.id)}`,
+        {
+          method: "DELETE",
+          headers: {
+            "Content-Type": "application/json",
+            "x-user-id": String(loggedUser.id),
+          },
+          body: JSON.stringify({
+            taskId: task.id,
+            usuario_id: loggedUser.id,
+          }),
+        }
+      );
+
+      if (res.status === 403 || res.status === 401) {
+        const errData = await res.json().catch(() => ({}));
+        showToast("Acesso negado", errData.error || "Sem permissão para excluir este comentário.", "danger");
+        return;
+      }
+
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const syncedComments: Comment[] = Array.isArray(data?.comments) ? data.comments : remainingComments;
+        setTask((prev) => ({ ...prev, comments: syncedComments }));
+        onSyncComments?.(task.id, syncedComments);
+      } else if (res.status === 404) {
+        setTask((prev) => ({ ...prev, comments: remainingComments }));
+        await globalUpdate({ ...incomingTask, comments: remainingComments });
+      } else {
+        throw new Error("Falha ao excluir comentário.");
+      }
+
+      setDeletingCommentId(null);
+      showToast("Comentário excluído", "O comentário foi removido com sucesso.", "success");
+    } catch (err) {
+      console.error("Erro ao excluir comentário:", err);
+      showToast("Erro", "Não foi possível excluir o comentário.", "danger");
+    } finally {
+      setIsSavingCommentAction(false);
+    }
   };
 
   const toggleReaction = async (commentId: string) => {
@@ -1907,6 +2133,16 @@ const TaskModal = ({
     >
       <style>{`
         .task-modal-bg { background-color: #ffffff; }
+        .task-modal-thin-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+        .task-modal-thin-scroll::-webkit-scrollbar-track { background: transparent; }
+        .task-modal-thin-scroll::-webkit-scrollbar-thumb { background-color: #cbd5e1; border-radius: 999px; }
+        .task-modal-thin-scroll::-webkit-scrollbar-thumb:hover { background-color: #94a3b8; }
+        .task-modal-close-btn { border-radius: 8px; padding: 6px; margin-right: 4px; width: 32px; height: 32px; border: none; background: transparent; color: #64748b; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
+        .task-modal-close-btn:hover { background-color: #f1f5f9; color: #0f172a; }
+        .task-desc-textarea { min-height: 90px; resize: vertical; border-radius: 10px !important; border: 1px solid #e2e8f0 !important; background-color: #f8fafc !important; font-size: 0.92rem; color: #0f172a; word-break: break-word; overflow-wrap: anywhere; transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease; }
+        .task-desc-textarea:focus { background-color: #ffffff !important; border-color: #3b82f6 !important; box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12) !important; outline: none; }
+        .comment-more-btn { width: 24px; height: 24px; border-radius: 6px; border: none; background: transparent; color: #94a3b8; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; transition: background-color 0.15s ease, color 0.15s ease; }
+        .comment-more-btn:hover, .comment-more-btn.active { background-color: #e2e8f0; color: #334155; }
         .seamless-input { border: 1px solid transparent; background: transparent; padding: 4px 8px; border-radius: 6px; transition: all 0.2s; width: 100%; outline: none; }
         .seamless-input:hover { border-color: #e2e8f0; background: #f8fafc; }
         .seamless-input:focus { border-color: #3b82f6; background: #fff; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.1); }
@@ -1937,18 +2173,26 @@ const TaskModal = ({
       `}</style>
 
       <div
-        className={`task-modal-bg shadow-lg d-flex flex-row overflow-hidden rounded-4`}
+        className={`task-modal-bg kanban-task-modal-dialog shadow-lg d-flex flex-row overflow-hidden rounded-4`}
         style={{
-          width: isFullScreen ? "95%" : "85%",
+          width: isFullScreen ? "min(94vw, 1400px)" : "min(90vw, 1200px)",
           maxWidth: "1400px",
-          height: "95vh",
+          height: "calc(100dvh - 32px)",
+          maxHeight: "calc(100dvh - 32px)",
           animation: "slideDownControl 0.2s",
         }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          className="d-flex flex-column position-relative border-end bg-white"
-          style={{ flex: isActivityOpen ? "70" : "100", overflowY: "auto", transition: "all 0.3s ease" }}
+          className="d-flex flex-column position-relative bg-white task-modal-thin-scroll"
+          style={{
+            flex: isActivityOpen ? "70" : "100",
+            height: "100%",
+            minHeight: 0,
+            overflowY: "auto",
+            borderRight: isActivityOpen ? "1px solid #e2e8f0" : "none",
+            transition: "all 0.3s ease",
+          }}
           onScroll={handleScroll}
         >
           <div
@@ -2014,12 +2258,12 @@ const TaskModal = ({
               )}
 
               <button
-                className="btn btn-sm btn-white border-0 text-secondary hover-text-danger hover-bg-light rounded-circle d-flex align-items-center justify-content-center"
-                style={{ width: "32px", height: "32px" }}
+                type="button"
+                className="task-modal-close-btn"
                 onClick={handleCloseAttempt}
                 title="Fechar (Esc)"
               >
-                <i className="bi bi-x-lg"></i>
+                <i className="bi bi-x-lg" style={{ fontSize: "14px" }}></i>
               </button>
             </div>
           </div>
@@ -2600,8 +2844,13 @@ const TaskModal = ({
               </label>
 
               <textarea
-                className="form-control border border-secondary border-opacity-10 shadow-none p-3 custom-scroll text-dark w-100 rounded-4 bg-light transition-all focus-within-border-primary"
-                style={{ minHeight: "120px", resize: "vertical", fontSize: "0.95rem", wordBreak: "break-all" }}
+                className="form-control shadow-none p-3 task-modal-thin-scroll task-desc-textarea w-100"
+                style={{
+                  minHeight: "90px",
+                  resize: "vertical",
+                  borderRadius: "10px",
+                  border: "1px solid #e2e8f0",
+                }}
                 value={localDesc}
                 onChange={(e) => setLocalDesc(e.target.value)}
                 onBlur={() => {
@@ -3238,7 +3487,15 @@ const TaskModal = ({
 
         <div
           className="bg-light d-flex flex-column"
-          style={{ flex: "30", minWidth: "320px", borderLeft: "1px solid #e2e8f0", transition: "all 0.3s ease", display: isActivityOpen ? "flex" : "none" }}
+          style={{
+            flex: "30",
+            minWidth: "320px",
+            height: "100%",
+            minHeight: 0,
+            overflow: "hidden",
+            transition: "all 0.3s ease",
+            display: isActivityOpen ? "flex" : "none",
+          }}
         >
           <div className="px-4 py-3 flex-shrink-0 border-bottom bg-white shadow-sm z-1">
             <button
@@ -3281,7 +3538,13 @@ const TaskModal = ({
             </div>
           </div>
 
-          <div className="flex-grow-1 p-4 custom-scroll position-relative" style={{ overflowY: "auto", backgroundColor: "#f8fafc" }}>
+          <div
+            className="flex-grow-1 p-4 task-modal-thin-scroll position-relative"
+            style={{ overflowY: "auto", minHeight: 0, backgroundColor: "#f8fafc" }}
+            onScroll={() => {
+              if (commentContextMenu) setCommentContextMenu(null);
+            }}
+          >
             <div className="activity-feed d-flex flex-column gap-3 position-relative z-1 pb-3">
               {task.comments.filter(c => !c.isSystem).length === 0 ? (
                 <div className="text-center text-muted py-5 opacity-50 mt-4">
@@ -3289,58 +3552,418 @@ const TaskModal = ({
                   <span className="small fw-bold">Nenhum comentário ainda.</span>
                 </div>
               ) : (
-                task.comments.filter(c => !c.isSystem).map((c) => (
-                  <div key={c.id} className="d-flex align-items-start mt-2 group pe-2">
-                    <img
-                      src={c.avatar}
-                      alt={c.user}
-                      className="rounded-circle shadow-sm border border-white flex-shrink-0"
-                      style={{ width: "36px", height: "36px", margin: '0 3px', zIndex: 2 }}
-                    />
-                    <div className="ms-3 w-100" style={{ minWidth: 0 }}>
-                      <div className="d-flex justify-content-between align-items-center mb-1">
-                        <span className="fw-bold text-dark" style={{ fontSize: "0.85rem" }}>
-                          {c.user}
-                        </span>
-                        <span className="text-muted fw-medium" style={{ fontSize: "0.65rem" }}>
-                          {c.time}
-                        </span>
+                task.comments.filter(c => !c.isSystem).map((c) => {
+                  const authorUser = resolveCommentAuthorUser(c, allUsers, loggedUser);
+                  const isOwnComment = isCommentOwnedByUser(c, loggedUser);
+                  const isEditingThis = editingCommentId === c.id;
+                  const isDeletingThis = deletingCommentId === c.id;
+                  const isContextActive = commentContextMenu?.commentId === c.id;
+                  const hasReactions = Boolean(c.reactions && c.reactions.length > 0);
+
+                  return (
+                    <div
+                      key={c.id}
+                      onContextMenu={(e) => {
+                        if (isEditingThis) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setOpenCommentMenuId(null);
+                        setContextMenu(null);
+                        setCommentContextMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          commentId: c.id,
+                        });
+                      }}
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: "10px",
+                        marginTop: "6px",
+                      }}
+                    >
+                      <div style={{ flexShrink: 0, marginTop: "2px" }}>
+                        <UserAvatar
+                          user={authorUser}
+                          size={32}
+                          showTooltip={false}
+                          style={{ cursor: "default" }}
+                        />
                       </div>
 
-                      <div className="bg-white border border-primary border-opacity-25 rounded-4 p-3 text-dark shadow-sm position-relative" style={{ fontSize: '0.9rem', lineHeight: '1.4', borderTopLeftRadius: 0, wordBreak: 'break-all', whiteSpace: 'pre-wrap' }}>
-                        {c.text}
-                      </div>
-
-                      <div className="d-flex justify-content-end mt-2">
-                        <div className="reaction-container">
-                          <button
-                            className={`btn btn-sm rounded-pill d-flex align-items-center gap-1 shadow-sm transition-all ${c.reactions && c.reactions.length > 0 ? 'bg-primary bg-opacity-10 border-primary text-primary fw-bold' : 'bg-white border text-muted hover-bg-light'}`}
-                            style={{ fontSize: '0.7rem', padding: '2px 8px' }}
-                            onClick={() => toggleReaction(c.id)}
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "8px",
+                            marginBottom: "4px",
+                          }}
+                        >
+                          <span
+                            className="fw-bold text-truncate"
+                            style={{ fontSize: "13px", color: "#0f172a" }}
                           >
-                            <i className="bi bi-eye-fill"></i>
-                            {c.reactions && c.reactions.length > 0 ? `Visto por ${c.reactions.length}` : 'Marcar como visto'}
-                          </button>
+                            {c.user}
+                          </span>
 
-                          {c.reactions && c.reactions.length > 0 && (
-                            <div className="reaction-tooltip text-start">
-                              <div className="fw-bold text-white mb-2" style={{ fontSize: '0.75rem', borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: '4px' }}>
-                                <i className="bi bi-people-fill me-1"></i> Visualizado por:
-                              </div>
-                              <div className="d-flex flex-column gap-1">
-                                {c.reactions.map((userLog, idx) => (
-                                  <div key={idx} className="d-flex align-items-center gap-2 text-light" style={{ fontSize: '0.75rem' }}>
-                                    <i className="bi bi-check2-circle text-info"></i> {userLog}
-                                  </div>
-                                ))}
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              flexShrink: 0,
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontSize: "11px",
+                                fontWeight: 500,
+                                color: "#64748b",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {c.time}
+                            </span>
+
+                            {c.edited && (
+                              <span
+                                style={{
+                                  fontSize: "10.5px",
+                                  color: "#94a3b8",
+                                  fontStyle: "italic",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                (editado)
+                              </span>
+                            )}
+
+                            {isOwnComment && (
+                              <SmartPopover
+                                isOpen={openCommentMenuId === c.id}
+                                onClose={() => {
+                                  setOpenCommentMenuId(null);
+                                  setHoveredCommentMenuOpt(null);
+                                }}
+                                placement="bottom-end"
+                                zIndex={10000}
+                                trigger={
+                                  <button
+                                    type="button"
+                                    className={`comment-more-btn ${openCommentMenuId === c.id ? "active" : ""}`}
+                                    title="Opções do comentário"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      setCommentContextMenu(null);
+                                      setOpenCommentMenuId(openCommentMenuId === c.id ? null : c.id);
+                                    }}
+                                  >
+                                    <i className="bi bi-three-dots-vertical" style={{ fontSize: "12px" }}></i>
+                                  </button>
+                                }
+                              >
+                                <div
+                                  style={{
+                                    borderRadius: "10px",
+                                    backgroundColor: "#ffffff",
+                                    border: "1px solid #e2e8f0",
+                                    boxShadow: "0 8px 20px rgba(15, 23, 42, 0.1)",
+                                    padding: "4px",
+                                    minWidth: "132px",
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: "2px",
+                                  }}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onMouseDown={(e) => e.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    onMouseEnter={() => setHoveredCommentMenuOpt(`edit-${c.id}`)}
+                                    onMouseLeave={() => setHoveredCommentMenuOpt(null)}
+                                    onClick={() => {
+                                      setOpenCommentMenuId(null);
+                                      setDeletingCommentId(null);
+                                      setEditingCommentId(c.id);
+                                      setEditingCommentText(c.text);
+                                    }}
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: "8px",
+                                      width: "100%",
+                                      padding: "7px 10px",
+                                      borderRadius: "7px",
+                                      border: "none",
+                                      backgroundColor:
+                                        hoveredCommentMenuOpt === `edit-${c.id}` ? "#f1f5f9" : "transparent",
+                                      color: "#0f172a",
+                                      fontSize: "12.5px",
+                                      fontWeight: 600,
+                                      cursor: "pointer",
+                                      textAlign: "left",
+                                    }}
+                                  >
+                                    <i className="bi bi-pencil" style={{ fontSize: "12px", color: "#475569" }}></i>
+                                    <span>Editar</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onMouseEnter={() => setHoveredCommentMenuOpt(`del-${c.id}`)}
+                                    onMouseLeave={() => setHoveredCommentMenuOpt(null)}
+                                    onClick={() => {
+                                      setOpenCommentMenuId(null);
+                                      setEditingCommentId(null);
+                                      setDeletingCommentId(c.id);
+                                    }}
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: "8px",
+                                      width: "100%",
+                                      padding: "7px 10px",
+                                      borderRadius: "7px",
+                                      border: "none",
+                                      backgroundColor:
+                                        hoveredCommentMenuOpt === `del-${c.id}` ? "#fef2f2" : "transparent",
+                                      color: "#dc2626",
+                                      fontSize: "12.5px",
+                                      fontWeight: 600,
+                                      cursor: "pointer",
+                                      textAlign: "left",
+                                    }}
+                                  >
+                                    <i className="bi bi-trash3" style={{ fontSize: "12px", color: "#dc2626" }}></i>
+                                    <span>Excluir</span>
+                                  </button>
+                                </div>
+                              </SmartPopover>
+                            )}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            backgroundColor: "#ffffff",
+                            border: isEditingThis || isContextActive ? "1px solid #60a5fa" : "1px solid #dbeafe",
+                            borderRadius: "14px",
+                            borderTopLeftRadius: "2px",
+                            padding: "10px 12px",
+                            color: "#0f172a",
+                            boxShadow: isContextActive
+                              ? "0 0 0 3px rgba(59, 130, 246, 0.12)"
+                              : "0 1px 2px rgba(15, 23, 42, 0.04)",
+                            fontSize: "13.5px",
+                            lineHeight: 1.45,
+                            wordBreak: "break-word",
+                            overflowWrap: "anywhere",
+                            whiteSpace: "pre-wrap",
+                            transition: "border-color 0.15s ease, box-shadow 0.15s ease",
+                          }}
+                        >
+                          {isEditingThis ? (
+                            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                              <textarea
+                                autoFocus
+                                rows={2}
+                                className="task-modal-thin-scroll"
+                                value={editingCommentText}
+                                onFocus={(e) => {
+                                  const len = e.currentTarget.value.length;
+                                  e.currentTarget.setSelectionRange(len, len);
+                                }}
+                                onChange={(e) => setEditingCommentText(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setEditingCommentId(null);
+                                    setEditingCommentText("");
+                                  } else if (e.key === "Enter" && !e.shiftKey) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    void handleSaveEditedComment(c);
+                                  }
+                                }}
+                                style={{
+                                  width: "100%",
+                                  minHeight: "60px",
+                                  padding: "7px 10px",
+                                  borderRadius: "8px",
+                                  border: "1px solid #cbd5e1",
+                                  backgroundColor: "#f8fafc",
+                                  color: "#0f172a",
+                                  fontSize: "13px",
+                                  lineHeight: 1.4,
+                                  resize: "vertical",
+                                  outline: "none",
+                                }}
+                              />
+                              <div
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "flex-end",
+                                  alignItems: "center",
+                                  gap: "6px",
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  disabled={isSavingCommentAction}
+                                  onClick={() => {
+                                    setEditingCommentId(null);
+                                    setEditingCommentText("");
+                                  }}
+                                  style={{
+                                    padding: "4px 10px",
+                                    fontSize: "11.5px",
+                                    fontWeight: 600,
+                                    borderRadius: "7px",
+                                    border: "1px solid #cbd5e1",
+                                    backgroundColor: "#ffffff",
+                                    color: "#475569",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingCommentAction || !editingCommentText.trim()}
+                                  onClick={() => void handleSaveEditedComment(c)}
+                                  style={{
+                                    padding: "4px 12px",
+                                    fontSize: "11.5px",
+                                    fontWeight: 600,
+                                    borderRadius: "7px",
+                                    border: "none",
+                                    backgroundColor: "#2563eb",
+                                    color: "#ffffff",
+                                    cursor:
+                                      isSavingCommentAction || !editingCommentText.trim()
+                                        ? "not-allowed"
+                                        : "pointer",
+                                    opacity: !editingCommentText.trim() ? 0.6 : 1,
+                                  }}
+                                >
+                                  Salvar
+                                </button>
                               </div>
                             </div>
+                          ) : (
+                            c.text
                           )}
                         </div>
+
+                        {isDeletingThis && (
+                          <div
+                            style={{
+                              marginTop: "6px",
+                              padding: "7px 10px",
+                              borderRadius: "9px",
+                              backgroundColor: "#fef2f2",
+                              border: "1px solid #fecaca",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: "8px",
+                              flexWrap: "wrap",
+                            }}
+                          >
+                            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#991b1b" }}>
+                              Confirmar exclusão?
+                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: "6px", marginLeft: "auto" }}>
+                              <button
+                                type="button"
+                                disabled={isSavingCommentAction}
+                                onClick={() => setDeletingCommentId(null)}
+                                style={{
+                                  padding: "3px 9px",
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  borderRadius: "6px",
+                                  border: "1px solid #cbd5e1",
+                                  backgroundColor: "#ffffff",
+                                  color: "#475569",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingCommentAction}
+                                onClick={() => void handleConfirmDeleteComment(c)}
+                                style={{
+                                  padding: "3px 10px",
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  borderRadius: "6px",
+                                  border: "none",
+                                  backgroundColor: "#dc2626",
+                                  color: "#ffffff",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                Excluir
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {!isEditingThis && !isDeletingThis && (
+                          <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "6px" }}>
+                            <div className="reaction-container">
+                              <button
+                                type="button"
+                                onClick={() => toggleReaction(c.id)}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "5px",
+                                  fontSize: "11px",
+                                  fontWeight: hasReactions ? 600 : 500,
+                                  padding: "3px 10px",
+                                  borderRadius: "999px",
+                                  border: hasReactions ? "1px solid #bfdbfe" : "1px solid #e2e8f0",
+                                  backgroundColor: hasReactions ? "#eff6ff" : "#ffffff",
+                                  color: hasReactions ? "#2563eb" : "#64748b",
+                                  cursor: "pointer",
+                                  transition: "all 0.15s ease",
+                                }}
+                              >
+                                <i className="bi bi-eye-fill" style={{ fontSize: "11px" }}></i>
+                                <span>
+                                  {hasReactions ? `Visto por ${c.reactions!.length}` : "Marcar como visto"}
+                                </span>
+                              </button>
+
+                              {hasReactions && (
+                                <div className="reaction-tooltip text-start">
+                                  <div className="fw-bold text-white mb-2" style={{ fontSize: "0.75rem", borderBottom: "1px solid rgba(255,255,255,0.1)", paddingBottom: "4px" }}>
+                                    <i className="bi bi-people-fill me-1"></i> Visualizado por:
+                                  </div>
+                                  <div className="d-flex flex-column gap-1">
+                                    {c.reactions!.map((userLog, idx) => (
+                                      <div key={idx} className="d-flex align-items-center gap-2 text-light" style={{ fontSize: "0.75rem" }}>
+                                        <i className="bi bi-check2-circle text-info"></i> {userLog}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
               <div ref={chatEndRef} />
             </div>
@@ -3411,6 +4034,151 @@ const TaskModal = ({
 
         </div>
       </div>
+
+      {commentContextMenu && (() => {
+        const targetComment = task.comments.find((item) => item.id === commentContextMenu.commentId && !item.isSystem);
+        if (!targetComment) return null;
+        const canModify = isCommentOwnedByUser(targetComment, loggedUser);
+        const alreadySeenByMe = Boolean(targetComment.reactions?.includes(loggedUser.name));
+
+        const handleCopyCommentText = async () => {
+          try {
+            if (navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(targetComment.text || "");
+            } else {
+              const ta = document.createElement("textarea");
+              ta.value = targetComment.text || "";
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand("copy");
+              document.body.removeChild(ta);
+            }
+            showToast("Copiado", "Comentário copiado para a área de transferência.", "success");
+          } catch {
+            showToast("Aviso", "Não foi possível copiar o texto.", "warning");
+          } finally {
+            setCommentContextMenu(null);
+          }
+        };
+
+        return createPortal(
+          <>
+            <div
+              style={{ position: "fixed", inset: 0, zIndex: 10019 }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setCommentContextMenu(null);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setCommentContextMenu(null);
+              }}
+            />
+            <div
+              ref={(el) => {
+                if (!el) return;
+                const margin = 12;
+                const rect = el.getBoundingClientRect();
+                let top = commentContextMenu.y;
+                let left = commentContextMenu.x;
+
+                if (left + rect.width > window.innerWidth - margin) {
+                  left = window.innerWidth - rect.width - margin;
+                }
+                if (top + rect.height > window.innerHeight - margin) {
+                  top = window.innerHeight - rect.height - margin;
+                }
+                if (top < margin) top = margin;
+                if (left < margin) left = margin;
+
+                el.style.top = `${top}px`;
+                el.style.left = `${left}px`;
+              }}
+              className="comment-ctx-menu"
+              style={{
+                position: "fixed",
+                left: commentContextMenu.x,
+                top: commentContextMenu.y,
+                zIndex: 10020,
+              }}
+              onClick={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+            >
+              <button
+                type="button"
+                className="comment-ctx-item"
+                onClick={() => {
+                  setCommentContextMenu(null);
+                  void toggleReaction(targetComment.id);
+                }}
+              >
+                <i
+                  className={`bi ${alreadySeenByMe ? "bi-eye-slash" : "bi-eye-fill"}`}
+                  style={{ fontSize: "13px", color: "#2563eb", width: "15px", textAlign: "center" }}
+                ></i>
+                <span>{alreadySeenByMe ? "Desmarcar visto" : "Marcar como visto"}</span>
+              </button>
+
+              <button
+                type="button"
+                className="comment-ctx-item"
+                onClick={() => void handleCopyCommentText()}
+              >
+                <i
+                  className="bi bi-copy"
+                  style={{ fontSize: "12.5px", color: "#475569", width: "15px", textAlign: "center" }}
+                ></i>
+                <span>Copiar texto</span>
+              </button>
+
+              {canModify && (
+                <>
+                  <div style={{ height: "1px", backgroundColor: "#f1f5f9", margin: "3px 4px" }} />
+
+                  <button
+                    type="button"
+                    className="comment-ctx-item"
+                    onClick={() => {
+                      setCommentContextMenu(null);
+                      setDeletingCommentId(null);
+                      setEditingCommentId(targetComment.id);
+                      setEditingCommentText(targetComment.text);
+                    }}
+                  >
+                    <i
+                      className="bi bi-pencil"
+                      style={{ fontSize: "12.5px", color: "#475569", width: "15px", textAlign: "center" }}
+                    ></i>
+                    <span>Editar</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="comment-ctx-item comment-ctx-item--danger"
+                    onClick={() => {
+                      setCommentContextMenu(null);
+                      setEditingCommentId(null);
+                      setDeletingCommentId(targetComment.id);
+                    }}
+                  >
+                    <i
+                      className="bi bi-trash3"
+                      style={{ fontSize: "12.5px", color: "#dc2626", width: "15px", textAlign: "center" }}
+                    ></i>
+                    <span>Excluir</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </>,
+          document.body
+        );
+      })()}
 
       {contextMenu && (() => {
         const t = currentSubtasks.find(task => task.id === contextMenu.subTaskId) || tasks.find(task => task.id === contextMenu.subTaskId);
@@ -3495,7 +4263,15 @@ const TaskModal = ({
                 return (
                   <div key={col.id} className={`dropdown-item-pill d-flex align-items-center gap-2 ${isCurrent ? 'bg-light opacity-50 pe-none' : ''}`} onClick={() => {
                     if (!isCurrent) {
-                      handleEditSubtask(t.id, { columnId: col.id, comments: [...t.comments, { id: String(Date.now()), user: loggedUser.name, avatar: loggedUser.avatarUrl, text: `moveu a tarefa para a coluna "${col.title}"`, time: "agora", isSystem: true }] });
+                      handleEditSubtask(t.id, { columnId: col.id, comments: [...t.comments, {
+                        id: String(Date.now()),
+                        user: loggedUser.name,
+                        avatar: loggedUser.avatarUrl,
+                        text: `moveu a tarefa para a coluna "${col.title}"`,
+                        time: "agora",
+                        isSystem: true,
+                        ...(col.id === "concluido" ? { completionDate: obterDataHoraLocalISO() } : {}),
+                      }] });
                       setContextMenu(null);
                     }
                   }}>
@@ -3553,18 +4329,18 @@ const TaskModal = ({
           onClick={() => setShowHistoryModal(false)}
         >
           <div
-            className="bg-light rounded-4 shadow-lg d-flex flex-column overflow-hidden border border-secondary border-opacity-25"
-            style={{ width: "90%", maxWidth: "550px", height: "80vh", animation: "slideDownControl 0.2s ease-out" }}
+            className="bg-light rounded-4 shadow-lg d-flex flex-column overflow-hidden border border-secondary border-opacity-25 app-adaptive-modal"
+            style={{ width: "min(94vw, 550px)", maxWidth: "550px", height: "min(82dvh, 680px)", maxHeight: "calc(100dvh - 32px)", animation: "slideDownControl 0.2s ease-out" }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="bg-white px-4 py-3 border-bottom d-flex justify-content-between align-items-center shadow-sm z-1">
+            <div className="app-modal-header bg-white px-4 py-3 border-bottom d-flex justify-content-between align-items-center shadow-sm z-1 flex-shrink-0" style={{ flexShrink: 0 }}>
               <h6 className="fw-bold text-dark mb-0 d-flex align-items-center gap-2">
                 <i className="bi bi-clock-history text-primary fs-5"></i> Histórico de Atividades
               </h6>
               <button className="btn-close" onClick={() => setShowHistoryModal(false)}></button>
             </div>
 
-            <div className="p-4 flex-grow-1 custom-scroll position-relative" style={{ overflowY: "auto", backgroundColor: "#f8fafc" }}>
+            <div className="app-modal-body app-modal-scroll p-4 flex-grow-1 position-relative" style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto", backgroundColor: "#f8fafc" }}>
               <div className="position-absolute bg-secondary bg-opacity-25" style={{ left: '42px', top: '24px', bottom: '24px', width: '2px', zIndex: 0 }}></div>
 
               <div className="activity-feed d-flex flex-column gap-3 position-relative z-1 pb-3">
@@ -3658,12 +4434,12 @@ const TaskModal = ({
       {showConfirmClose && (
         <div
           className="position-absolute top-0 start-0 w-100 h-100 d-flex align-items-center justify-content-center z-3"
-          style={{ backgroundColor: 'rgba(15, 23, 42, 0.45)', backdropFilter: 'blur(4px)' }}
+          style={{ backgroundColor: 'rgba(15, 23, 42, 0.45)', backdropFilter: 'blur(4px)', padding: '16px', boxSizing: 'border-box' }}
           onClick={(e) => { e.stopPropagation(); setShowConfirmClose(false); }}
         >
           <div
-            className="bg-white p-4 rounded-4 shadow-lg border border-secondary border-opacity-25"
-            style={{ width: '90%', maxWidth: '480px', animation: 'slideDownControl 0.2s ease-out' }}
+            className="bg-white p-4 rounded-4 shadow-lg border border-secondary border-opacity-25 d-flex flex-column overflow-hidden"
+            style={{ width: 'min(92vw, 480px)', maxWidth: '480px', maxHeight: 'calc(100% - 16px)', animation: 'slideDownControl 0.2s ease-out' }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="d-flex align-items-center justify-content-between mb-3">
@@ -3766,6 +4542,11 @@ const TaskModal = ({
 // 4. COMPONENTE PRINCIPAL KANBAN BOARD
 // =========================================================================
 export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
+  const { showContextMenu } = useContextMenu();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const navigationState = location.state as { openKanbanTaskId?: string | number } | null;
+  const openKanbanTaskId = navigationState?.openKanbanTaskId;
   const [tasks, setTasks] = useState<Task[]>([]);
   const [allUsers, setAllUsers] = useState<User[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -3856,12 +4637,23 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
   const [taskPath, setTaskPath] = useState<Task[]>([]);
   const initialSessionSubtasksMap = useRef<Map<string, Task[]>>(new Map());
 
-  const handleOpenTask = (t: Task) => {
+  const handleOpenTask = useCallback((t: Task) => {
     initialSessionSubtasksMap.current.clear();
     const subs = tasks.filter(child => child.parentId === t.id);
     initialSessionSubtasksMap.current.set(t.id, JSON.parse(JSON.stringify(subs)));
     setTaskPath([t]);
-  };
+  }, [tasks]);
+
+  useEffect(() => {
+    if (openKanbanTaskId === undefined || isLoading) return;
+    const target = tasks.find(task => String(task.id) === String(openKanbanTaskId));
+    if (target) {
+      handleOpenTask(target);
+    } else {
+      toast.error('A tarefa selecionada não foi encontrada no Kanban.');
+    }
+    navigate(location.pathname, { replace: true, state: null });
+  }, [openKanbanTaskId, isLoading, tasks, handleOpenTask, navigate, location.pathname]);
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
   const [showModalNew, setShowModalNew] = useState(false);
 
@@ -4024,7 +4816,8 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
         avatar: loggedUser.avatarUrl,
         text: `moveu a tarefa para a coluna "${newColTitle}"`,
         time: obterHoraAtual(),
-        isSystem: true
+        isSystem: true,
+        ...(newColumnId === "concluido" ? { completionDate: obterDataHoraLocalISO() } : {}),
       };
 
       const isMovingToRotina = newColumnId === "rotinas";
@@ -4341,6 +5134,73 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
     }
   };
 
+  const abrirMenuTarefa = (event: React.MouseEvent<HTMLElement>, task: Task) => {
+    event.stopPropagation();
+    const items: ContextMenuItem[] = [
+      { sectionTitle: task.title || 'Tarefa' },
+      { label: 'Abrir Detalhes', icon: <i className="bi bi-arrows-angle-expand" />, onClick: () => handleOpenTask(task) },
+      ...(task.is_rotina || task.columnId === 'rotinas'
+        ? [{ label: 'Registrar Execução', icon: <i className="bi bi-check2-circle" />, onClick: () => void handleExecutarRotina(task) }]
+        : []),
+      ...(task.columnId === 'concluido'
+        ? [{ label: 'Reabrir Tarefa', icon: <i className="bi bi-arrow-counterclockwise" />, onClick: () => void moveTask(task.id, 'exact', 'execucao') }]
+        : []),
+      { divider: true },
+      { sectionTitle: 'Mover para a etapa' },
+      ...COLUMNS.map(column => ({
+        label: column.title,
+        icon: <i className="bi bi-circle-fill" style={{ color: column.color, fontSize: 8 }} />,
+        disabled: column.id === task.columnId,
+        onClick: () => void moveTask(task.id, 'exact', column.id),
+      })),
+      { divider: true },
+      { sectionTitle: 'Alterar prioridade' },
+      ...(['Baixa', 'Média', 'Alta', 'Urgente'] as const).map(priority => ({
+        label: priority,
+        icon: <i className="bi bi-flag" style={{ color: getPriorityIconColor(priority) }} />,
+        disabled: task.priority === priority,
+        onClick: () => {
+          const log: Comment = {
+            id: String(Date.now() + Math.random()),
+            user: loggedUser.name,
+            avatar: loggedUser.avatarUrl,
+            text: `alterou a prioridade para ${priority} (Menu de Contexto)`,
+            time: obterHoraAtual(),
+            isSystem: true,
+          };
+          void handleUpdateTask({ ...task, priority, comments: [...task.comments, log] });
+          showToast('Prioridade alterada', `Prioridade definida como ${priority}.`, 'success');
+        },
+      })),
+      { divider: true },
+      { label: 'Excluir Tarefa', icon: <i className="bi bi-trash" />, variant: 'danger', onClick: () => setTaskToDelete(task) },
+    ];
+    showContextMenu(event, items);
+  };
+
+  const atualizarTarefas = async () => {
+    try {
+      const response = await fetch('http://localhost:3000/api/kanban');
+      if (!response.ok) throw new Error(`Falha ao atualizar tarefas (${response.status}).`);
+      const data = await response.json();
+      const mergeUserMeta = (user: any) => {
+        if (!user || typeof user !== 'object') return user;
+        const knownUser = allUsers.find(item => String(item.id) === String(user.id));
+        return knownUser ? { ...user, ...knownUser } : user;
+      };
+      setTasks(data.map((task: Task & { subtasks?: ChecklistItem[] }) => ({
+        ...task,
+        is_rotina: Boolean(task.is_rotina) || task.columnId === 'rotinas',
+        checklists: task.checklists || task.subtasks || [],
+        assignees: Array.isArray(task.assignees) ? task.assignees.map(mergeUserMeta) : [],
+      })));
+      showToast('Kanban atualizado', 'As tarefas foram atualizadas.', 'success');
+    } catch (error) {
+      console.error('Erro ao atualizar tarefas do Kanban:', error);
+      showToast('Erro ao atualizar', error instanceof Error ? error.message : 'Não foi possível atualizar as tarefas.', 'danger');
+    }
+  };
+
   const getPriorityBadge = (priority: Task["priority"]) => {
     switch (priority) {
       case "Urgente":
@@ -4529,7 +5389,8 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
       avatar: loggedUser.avatarUrl,
       text: `moveu a tarefa para a coluna "${newCol?.title}" via lista`,
       time: obterHoraAtual(),
-      isSystem: true
+      isSystem: true,
+      ...(newColId === "concluido" ? { completionDate: obterDataHoraLocalISO() } : {}),
     };
 
     const updatedTask = {
@@ -4817,7 +5678,8 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
           avatar: loggedUser.avatarUrl,
           text: `moveu a tarefa em lote para a coluna "${newCol?.title}"`,
           time: obterHoraAtual(),
-          isSystem: true
+          isSystem: true,
+          ...(newColId === "concluido" ? { completionDate: obterDataHoraLocalISO() } : {}),
         };
         return { ...t, columnId: newColId, comments: [...t.comments, sysLog] };
       }
@@ -5204,7 +6066,16 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
         document.body
       )}
 
-      <div className="workspace-bg custom-scroll w-100">
+      <div
+        className="workspace-bg custom-scroll w-100"
+        onContextMenu={(event) => showContextMenu(event, [
+          { sectionTitle: 'Kanban' },
+          { label: '+ Nova Demanda', icon: <i className="bi bi-plus-lg" />, onClick: () => setShowModalNew(true) },
+          { label: viewMode === 'board' ? 'Alternar para Lista' : 'Alternar para Quadro', icon: <i className="bi bi-view-list" />, onClick: () => setViewMode(viewMode === 'board' ? 'list' : 'board') },
+          { label: 'Limpar Filtros', icon: <i className="bi bi-funnel" />, onClick: () => { handleClearAllFilters(); setSearchQuery(''); } },
+          { label: 'Atualizar Dados', icon: <i className="bi bi-arrow-clockwise" />, onClick: () => void atualizarTarefas() },
+        ])}
+      >
         <div
           className="bg-white border-bottom flex-shrink-0 z-2 shadow-sm d-flex flex-wrap gap-3 justify-content-between align-items-center w-100"
           style={{ padding: "14px 24px 14px 30px" }}
@@ -6403,11 +7274,11 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 onClick={() => setShowBulkDeleteConfirm(false)}
               >
                 <div
-                  className="bg-white rounded-4 shadow-lg d-flex flex-column overflow-hidden"
-                  style={{ width: "90%", maxWidth: "420px", animation: "slideDownControl 0.2s ease-out" }}
+                  className="bg-white rounded-4 shadow-lg d-flex flex-column overflow-hidden app-adaptive-modal"
+                  style={{ width: "min(94vw, 420px)", maxWidth: "420px", maxHeight: "calc(100dvh - 32px)", animation: "slideDownControl 0.2s ease-out" }}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <div className="bg-danger bg-opacity-10 px-4 py-3 border-bottom border-danger border-opacity-25 d-flex align-items-center gap-3">
+                  <div className="app-modal-header bg-danger bg-opacity-10 px-4 py-3 border-bottom border-danger border-opacity-25 d-flex align-items-center gap-3 flex-shrink-0">
                     <div className="bg-danger text-white rounded-circle d-flex align-items-center justify-content-center shadow-sm flex-shrink-0" style={{ width: '40px', height: '40px' }}>
                       <i className="bi bi-exclamation-triangle-fill fs-5"></i>
                     </div>
@@ -6417,7 +7288,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                     </div>
                   </div>
 
-                  <div className="p-4">
+                  <div className="app-modal-body app-modal-scroll p-4" style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto" }}>
                     <p className="text-dark mb-1" style={{ fontSize: '0.95rem' }}>
                       Tem certeza que deseja excluir as tarefas selecionadas?
                     </p>
@@ -6430,7 +7301,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                     </p>
                   </div>
 
-                  <div className="bg-light px-4 py-3 border-top d-flex justify-content-end gap-2">
+                  <div className="app-modal-footer bg-light px-4 py-3 border-top d-flex justify-content-end gap-2 flex-shrink-0">
                     <button
                       className="btn bg-white border border-secondary border-opacity-25 text-dark fw-bold px-4 shadow-sm transition-all hover-bg-light"
                       onClick={() => setShowBulkDeleteConfirm(false)}
@@ -6627,11 +7498,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                           borderLeft: `4px solid ${leftBorderColor}`,
                         }}
                         onClick={() => handleOpenTask(t)}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setContextMenu({ mouseX: e.clientX, mouseY: e.clientY, task: t });
-                        }}
+                        onContextMenu={(e) => abrirMenuTarefa(e, t)}
                       >
                         {/* 1. CHECKBOX */}
                         <div style={{ display: "flex", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
@@ -7278,11 +8145,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                 : undefined
                             }
                             onClick={() => handleOpenTask(task)}
-                            onContextMenu={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setContextMenu({ mouseX: e.clientX, mouseY: e.clientY, task: task });
-                            }}
+                            onContextMenu={(e) => abrirMenuTarefa(e, task)}
                           >
                             <div
                               style={{
@@ -7783,10 +8646,17 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                                 <div key={c.id} className="d-flex flex-column mt-2 bg-white p-2 rounded-3 border border-secondary border-opacity-10 shadow-sm">
                                                   <div className="d-flex justify-content-between align-items-center mb-1">
                                                     <div className="d-flex align-items-center gap-2">
-                                                      <img src={c.avatar} alt={c.user} className="rounded-circle" style={{ width: "18px", height: "18px" }} />
+                                                      <UserAvatar
+                                                        user={resolveCommentAuthorUser(c, allUsers, loggedUser)}
+                                                        size={20}
+                                                        showTooltip={false}
+                                                        style={{ cursor: "default" }}
+                                                      />
                                                       <span className="fw-bold text-dark" style={{ fontSize: "0.75rem" }}>{c.user.split(' ')[0]}</span>
                                                     </div>
-                                                    <span className="text-muted" style={{ fontSize: "0.65rem" }}>{c.time}</span>
+                                                    <span className="text-muted" style={{ fontSize: "0.65rem" }}>
+                                                      {c.time}{c.edited ? " (editado)" : ""}
+                                                    </span>
                                                   </div>
                                                   <div className="text-dark px-1 pb-1" style={{ fontSize: '0.85rem', lineHeight: '1.3', wordBreak: 'break-word', whiteSpace: 'pre-wrap' }}>{c.text}</div>
 
@@ -7864,8 +8734,11 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                                 if (!quickComment.trim()) return;
                                                 const newCommentObj: Comment = {
                                                   id: String(Date.now()),
+                                                  userId: String(loggedUser.id),
                                                   user: loggedUser.name,
-                                                  avatar: loggedUser.avatarUrl,
+                                                  initials: loggedUser.initials,
+                                                  avatarColor: loggedUser.avatarColor || null,
+                                                  avatar: loggedUser.avatarUrl || "",
                                                   text: quickComment,
                                                   time: obterHoraAtual(),
                                                   isSystem: false
@@ -7885,8 +8758,11 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                                               if (!quickComment.trim()) return;
                                               const newCommentObj: Comment = {
                                                 id: String(Date.now()),
+                                                userId: String(loggedUser.id),
                                                 user: loggedUser.name,
-                                                avatar: loggedUser.avatarUrl,
+                                                initials: loggedUser.initials,
+                                                avatarColor: loggedUser.avatarColor || null,
+                                                avatar: loggedUser.avatarUrl || "",
                                                 text: quickComment,
                                                 time: obterHoraAtual(),
                                                 isSystem: false
@@ -8195,22 +9071,25 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
             onClick={() => setShowModalNew(false)}
           >
             <div
-              className="card border-0 shadow-lg d-flex flex-column max-w-3xl w-full"
+              className="card border-0 shadow-lg d-flex flex-column overflow-hidden app-adaptive-modal max-w-3xl w-full"
               style={{
-                width: "100%",
+                width: "min(94vw, 780px)",
                 maxWidth: "780px",
+                maxHeight: "calc(100dvh - 32px)",
                 borderRadius: "16px",
+                overflow: "hidden",
                 animation: "slideDownControl 0.2s ease-out",
               }}
               onClick={(e) => e.stopPropagation()}
             >
               {/* 1. HEADER COMPACTO (px-6 py-3.5) */}
               <div
-                className="card-header bg-white border-bottom d-flex justify-content-between align-items-center px-6 py-3.5"
+                className="app-modal-header card-header bg-white border-bottom d-flex justify-content-between align-items-center px-6 py-3.5 flex-shrink-0"
                 style={{
                   padding: "0.875rem 1.5rem",
                   borderTopLeftRadius: "16px",
                   borderTopRightRadius: "16px",
+                  flexShrink: 0,
                 }}
               >
                 <div>
@@ -8234,12 +9113,14 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 ></button>
               </div>
 
-              {/* 2. CORPO DO FORMULÁRIO SEM SCROLL FORÇADO (px-6 py-4 space-y-3.5) */}
+              {/* 2. CORPO DO FORMULÁRIO ADAPTATIVO */}
               <div
-                className="card-body bg-light px-6 py-4"
+                className="app-modal-body app-modal-scroll card-body bg-light px-6 py-4"
                 style={{
                   padding: "1rem 1.5rem",
-                  overflow: "visible",
+                  flex: "1 1 auto",
+                  minHeight: 0,
+                  overflowY: "auto",
                 }}
               >
                 <form
@@ -8769,12 +9650,13 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
 
               {/* 4. FOOTER COMPACTO (px-6 py-3) */}
               <div
-                className="card-footer bg-white d-flex justify-content-end gap-2.5 border-top px-6 py-3"
+                className="app-modal-footer card-footer bg-white d-flex justify-content-end gap-2.5 border-top px-6 py-3 flex-shrink-0"
                 style={{
                   padding: "0.75rem 1.5rem",
                   gap: "0.65rem",
                   borderBottomLeftRadius: "16px",
                   borderBottomRightRadius: "16px",
+                  flexShrink: 0,
                 }}
               >
                 <button
@@ -8829,6 +9711,14 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
             initialSessionSubtasks={initialSessionSubtasksMap.current.get(taskPath[taskPath.length - 1].id)}
             onSaveSessionSubtasks={(taskId, savedSubs) => {
               initialSessionSubtasksMap.current.set(taskId, JSON.parse(JSON.stringify(savedSubs)));
+            }}
+            onSyncComments={(taskId, syncedComments) => {
+              setTasks((prev) =>
+                prev.map((t) => (t.id === taskId ? { ...t, comments: syncedComments } : t))
+              );
+              setTaskPath((prev) =>
+                prev.map((p) => (p.id === taskId ? { ...p, comments: syncedComments } : p))
+              );
             }}
           />
         )}
@@ -8982,7 +9872,9 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                             const sysLog: Comment = {
                               id: String(Date.now()), user: loggedUser.name, avatar: loggedUser.avatarUrl,
                               text: `moveu a tarefa para a coluna "${col.title}" pelo Menu Rápido`,
-                              time: obterHoraAtual(), isSystem: true
+                              time: obterHoraAtual(),
+                              isSystem: true,
+                              ...(col.id === "concluido" ? { completionDate: obterDataHoraLocalISO() } : {}),
                             };
                             handleUpdateTask({ ...currentTask, columnId: col.id, comments: [...currentTask.comments, sysLog] });
                             showToast("Status atualizado", `Tarefa movida para "${col.title}".`, "success");
@@ -9065,12 +9957,12 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
             onClick={() => setTaskToDelete(null)}
           >
             <div
-              className="bg-white rounded-4 shadow-lg d-flex flex-column overflow-hidden"
-              style={{ width: "90%", maxWidth: "420px", animation: "slideDownControl 0.2s ease-out" }}
+              className="bg-white rounded-4 shadow-lg d-flex flex-column overflow-hidden app-adaptive-modal"
+              style={{ width: "min(94vw, 420px)", maxWidth: "420px", maxHeight: "calc(100dvh - 32px)", animation: "slideDownControl 0.2s ease-out" }}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="bg-danger bg-opacity-10 px-4 py-3 border-bottom border-danger border-opacity-25 d-flex align-items-center gap-3">
-                <div className="bg-danger text-white rounded-circle d-flex align-items-center justify-content-center shadow-sm" style={{ width: '40px', height: '40px' }}>
+              <div className="app-modal-header bg-danger bg-opacity-10 px-4 py-3 border-bottom border-danger border-opacity-25 d-flex align-items-center gap-3 flex-shrink-0">
+                <div className="bg-danger text-white rounded-circle d-flex align-items-center justify-content-center shadow-sm flex-shrink-0" style={{ width: '40px', height: '40px' }}>
                   <i className="bi bi-exclamation-triangle-fill fs-5"></i>
                 </div>
                 <div>
@@ -9079,7 +9971,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 </div>
               </div>
 
-              <div className="p-4">
+              <div className="app-modal-body app-modal-scroll p-4" style={{ flex: "1 1 auto", minHeight: 0, overflowY: "auto" }}>
                 <p className="text-dark mb-1" style={{ fontSize: '0.95rem' }}>
                   Tem certeza que deseja excluir permanentemente a tarefa:
                 </p>
@@ -9092,7 +9984,7 @@ export const Kanban = ({ loggedUser }: { loggedUser: User }) => {
                 </p>
               </div>
 
-              <div className="bg-light px-4 py-3 border-top d-flex justify-content-end gap-2">
+              <div className="app-modal-footer bg-light px-4 py-3 border-top d-flex justify-content-end gap-2 flex-shrink-0">
                 <button
                   className="btn bg-white border border-secondary border-opacity-25 text-dark fw-bold px-4 shadow-sm transition-all hover-bg-light"
                   onClick={() => setTaskToDelete(null)}
